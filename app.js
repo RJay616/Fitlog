@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.28';
+const APP_VERSION = '1.29';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -50,6 +50,7 @@ const DEFAULT_ACTION_PACK = [
   { name:'下斜俯卧撑', muscle:'胸', type:'reps', notes:'脚垫高，身体成线，屈肘下沉再推起。', cue:'确认家具稳，再上脚', target:12, tempoPhases:[beat('下',3,'i'),beat('停',1,'h'),beat('撑',1,'e')] },
   // —— 腿臀基础 ——
   { name:'靠墙静蹲', muscle:'腿部', type:'time', notes:'背贴墙，膝约九十度，腰背贴紧，均匀呼吸勿憋气。', cue:'重心在后，膝别超脚尖', target:40, tempoPhases:[beat('稳',4,'h'),beat('吸',3,'i'),beat('呼',3,'e')] },
+  { name:'马步', muscle:'腿部', type:'time', sets:1, restSeconds:40, notes:'双脚分开略宽于肩，屈膝下蹲，膝对脚尖，腰背挺直保持。', cue:'腰背挺直，膝别内扣', target:300, tempoPhases:[beat('稳',5,'h'),beat('吸',3,'i'),beat('呼',3,'e')] },
   { name:'弓步蹲（原地分腿蹲）', muscle:'腿部', type:'side', leftRight:true, notes:'前后脚站定，只上下沉，前膝对脚尖，重心居中。', cue:'重心居中，别前后晃', target:12, tempoPhases:[beat('蹲',3,'i'),beat('停',1,'h'),beat('起',2,'e')] },
   { name:'单腿臀桥', muscle:'臀部', type:'side', leftRight:true, notes:'单腿撑地顶髋，骨盆保持水平，勿向一侧倾斜。', cue:'骨盆摆正，别歪', target:12, tempoPhases:[beat('顶',2,'e'),beat('停',2,'h'),beat('落',3,'i')] },
   { name:'臀桥交替抬腿', muscle:'臀部', type:'reps', notes:'臀桥顶峰稳住，交替轻抬一腿，骨盆不晃。', cue:'慢点别晃', target:12, tempoPhases:[beat('顶',2,'e'),beat('抬',2,'h'),beat('换',2,'h'),beat('落',2,'i')] },
@@ -105,7 +106,7 @@ function makePackRecord(s) {
     notes: s.notes,
     cue: s.cue,
     prepSeconds: 15,
-    defaultTarget: { sets: 3, target: s.target, weight: 0, restSeconds: 40 },
+    defaultTarget: { sets: s.sets ?? 3, target: s.target, weight: 0, restSeconds: s.restSeconds ?? 40 },
     tempoPhases: s.tempoPhases,
     videoUrl: '',
     videoBlob: null,
@@ -799,6 +800,24 @@ async function migrateActionPackV126() {
     }
   }
   await put('meta', { key: META_KEY, value: { at: nowIso(), renamed, added } });
+}
+
+// 通用迁移：补齐后续版本新增的默认动作（如 v1.29 的马步），不覆盖用户已有或改过的动作
+async function migrateActionPackLatest() {
+  const META_KEY = 'default-action-pack-latest';
+  const metaList = await getAll('meta');
+  if (metaList.find(m => m.key === META_KEY)) return;
+  const exercises = await getAll('exercises');
+  const existingNames = new Set(exercises.map(e => e.name));
+  let added = [];
+  for (const s of DEFAULT_ACTION_PACK) {
+    if (!existingNames.has(s.name)) {
+      await put('exercises', makePackRecord(s));
+      existingNames.add(s.name);
+      added.push(s.name);
+    }
+  }
+  await put('meta', { key: META_KEY, value: { at: nowIso(), added } });
 }
 
 function navigate(page, options = {}) {
@@ -3211,6 +3230,7 @@ async function init() {
     await seedData();
     await migrateActionPack();
     await migrateActionPackV126();
+    await migrateActionPackLatest();
     await populateCategorySelects();
     await renderHome();
     restoreSavedPage();
