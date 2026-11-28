@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.27';
+const APP_VERSION = '1.28';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -113,6 +113,17 @@ function makePackRecord(s) {
     createdAt: nowIso(),
     builtIn: true
   };
+}
+
+// 动作显示排序：内置动作按默认包顺序在前，自建/改名动作按名称排后
+const DEFAULT_ACTION_ORDER = new Map(DEFAULT_ACTION_PACK.map((s, i) => [s.name, i]));
+function sortExercisesForDisplay(list) {
+  return list.slice().sort((a, b) => {
+    const ai = a.builtIn && DEFAULT_ACTION_ORDER.has(a.name) ? DEFAULT_ACTION_ORDER.get(a.name) : Number.MAX_SAFE_INTEGER;
+    const bi = b.builtIn && DEFAULT_ACTION_ORDER.has(b.name) ? DEFAULT_ACTION_ORDER.get(b.name) : Number.MAX_SAFE_INTEGER;
+    if (ai !== bi) return ai - bi;
+    return a.name.localeCompare(b.name, 'zh-CN');
+  });
 }
 
 let db;
@@ -1073,9 +1084,8 @@ async function renderExercises() {
   const all = await getAll('exercises');
   const query = $('exerciseSearch').value.trim().toLowerCase();
   const muscle = $('muscleFilter').value;
-  const filtered = all
-    .filter(e => (muscle === '全部' || e.muscle === muscle) && (!query || `${e.name} ${e.muscle} ${e.notes || ''} ${e.cue || ''}`.toLowerCase().includes(query)))
-    .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+  const filtered = sortExercisesForDisplay(all
+    .filter(e => (muscle === '全部' || e.muscle === muscle) && (!query || `${e.name} ${e.muscle} ${e.notes || ''} ${e.cue || ''}`.toLowerCase().includes(query))));
 
   $('exerciseList').innerHTML = filtered.length
     ? filtered.map(e => {
@@ -1458,7 +1468,7 @@ async function openPlanEditor(plan = null) {
 }
 
 async function renderPlanEditorLists() {
-  const exercises = (await getAll('exercises')).sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+  const exercises = sortExercisesForDisplay(await getAll('exercises'));
   const byId = new Map(exercises.map(e => [e.id, e]));
   const query = $('planExerciseSearch').value.trim().toLowerCase();
 
