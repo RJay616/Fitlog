@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.29';
+const APP_VERSION = '1.30';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -143,6 +143,7 @@ let activeDetailExerciseId = null;
 let activeDetailTab = 'info';
 let activeChartMetric = 'primary';
 // 动作表单临时视频 Blob
+let savingExercise = false;
 let draftExerciseVideoBlob = null;
 let draftVideoObjectUrl = null;
 let runnerVideoObjectUrl = null;
@@ -1253,52 +1254,103 @@ async function openExerciseEditor(exercise = null) {
 
 async function saveExercise(event) {
   event.preventDefault();
-  const id = $('exerciseId').value || makeId();
-  const old = (await getAll('exercises')).find(e => e.id === id);
+  if (savingExercise) return;
   const name = $('exerciseName').value.trim();
-  const muscle = await addCustomCategory($('exerciseMuscle').value);
-  const type = $('exerciseType').value;
-  const videoUrl = $('exerciseVideoUrl').value.trim();
-
-  await put('exercises', {
-    id,
-    name,
-    muscle,
-    type,
-    leftRight: Boolean($('exerciseLeftRight')?.checked),
-    notes: $('exerciseNotes').value.trim(),
-    cue: $('exerciseCue').value.trim(),
-    prepSeconds: clampInt($('exPrepSeconds').value, 0, 30, 5),
-    // v1.26：默认目标参数改为统一自动带出（新增 3组×12次·休息40秒，编辑保留原参数）
-    defaultTarget: old?.defaultTarget || {
-      sets: 3,
-      target: type === 'time' ? 30 : 12,
-      weight: 0,
-      restSeconds: 40
-    },
-    pureVideo: Boolean($('exercisePureVideo')?.checked),
-    videoStats: $('exercisePureVideo')?.checked ? {
-      durationSeconds: clampInt($('videoStatDuration').value, 1, 7200, 300),
-      sets: clampInt($('videoStatSets').value, 1, 20, 3),
-      weightMode: $('videoStatWeightMode').value === 'weighted' ? 'weighted' : 'self',
-      weightKg: Math.max(0, Number($('videoStatWeightKg').value) || 0),
-      note: $('videoStatNote').value.trim()
-    } : null,
-    tempoPhases: $('exercisePureVideo')?.checked ? [] : collectTempoPhasesFromEditor(),
-    videoUrl,
-    videoBlob: draftExerciseVideoBlob || null,
-    createdAt: old?.createdAt || nowIso(),
-    builtIn: false
-  });
-
-  closeDialog('exerciseDialog');
-  await renderExercises();
-  // 若从课程编辑里点「编辑动作」进来，保存后同步刷新课程动作选择列表
-  const planDialog = $('planDialog');
-  if (planDialog && planDialog.open && typeof renderPlanEditorLists === 'function') {
-    await renderPlanEditorLists();
+  if (!name) {
+    showToast('请填写动作名称');
+    $('exerciseName').focus();
+    return;
   }
-  showToast('动作已保存');
+
+  const saveBtn = $('saveExerciseBtn');
+  savingExercise = true;
+  if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = '保存中…'; }
+  try {
+    const id = $('exerciseId').value || makeId();
+    const old = (await getAll('exercises')).find(e => e.id === id);
+    const muscle = await addCustomCategory($('exerciseMuscle').value);
+    const type = $('exerciseType').value;
+    const videoUrl = $('exerciseVideoUrl').value.trim();
+    const isPure = Boolean($('exercisePureVideo')?.checked);
+
+    await put('exercises', {
+      id,
+      name,
+      muscle,
+      type,
+      leftRight: Boolean($('exerciseLeftRight')?.checked),
+      notes: $('exerciseNotes').value.trim(),
+      cue: $('exerciseCue').value.trim(),
+      prepSeconds: clampInt($('exPrepSeconds').value, 0, 30, 5),
+      // v1.26：默认目标参数改为统一自动带出（新增 3组×12次·休息40秒，编辑保留原参数）
+      defaultTarget: old?.defaultTarget || {
+        sets: 3,
+        target: type === 'time' ? 30 : 12,
+        weight: 0,
+        restSeconds: 40
+      },
+      pureVideo: isPure,
+      videoStats: isPure ? {
+        durationSeconds: clampInt($('videoStatDuration').value, 1, 7200, 300),
+        sets: clampInt($('videoStatSets').value, 1, 20, 3),
+        weightMode: $('videoStatWeightMode').value === 'weighted' ? 'weighted' : 'self',
+        weightKg: Math.max(0, Number($('videoStatWeightKg').value) || 0),
+        note: $('videoStatNote').value.trim()
+      } : null,
+      tempoPhases: isPure ? [] : collectTempoPhasesFromEditor(),
+      videoUrl,
+      videoBlob: draftExerciseVideoBlob || null,
+      createdAt: old?.createdAt || nowIso(),
+      builtIn: false
+    });
+
+    closeDialog('exerciseDialog');
+    await renderExercises();
+    // 若从课程编辑里点「编辑动作」进来，保存后同步刷新课程动作选择列表
+    const planDialog = $('planDialog');
+    if (planDialog && planDialog.open && typeof renderPlanEditorLists === 'function') {
+      await renderPlanEditorLists();
+    }
+    showToast('动作已保存');
+  } catch (error) {
+    console.error(error);
+    showToast(`保存失败：${error?.message || '请稍后重试'}`);
+  } finally {
+    savingExercise = false;
+    if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = '保存动作'; }
+  }
+}
+
+// 汇总单个动作的全部历史记录（按时间升序），详情趋势图与单动作 CSV 共用
+function collectExerciseHistoryRecords(sessions, exerciseId) {
+  const records = [];
+  [...sessions].sort((a, b) => new Date(a.startedAt) - new Date(b.startedAt)).forEach(s => {
+    (s.exercises || []).forEach(e => {
+      if (e.exerciseId !== exerciseId || !Array.isArray(e.sets) || !e.sets.length) return;
+      const sets = e.sets;
+      const sum = key => sets.reduce((total, set) => total + (Number(set[key]) || 0), 0);
+      const leftReps = sum('leftReps');
+      const rightReps = sum('rightReps');
+      const volume = sets.reduce((acc, set) => {
+        const count = (Number(set.reps) || 0) + (Number(set.leftReps) || 0) + (Number(set.rightReps) || 0) || 1;
+        const w = Number(set.weightKg) || 0;
+        return acc + (w > 0 ? count * w : 0);
+      }, 0);
+      records.push({
+        date: s.startedAt,
+        planName: s.planName || (s.kind === 'checkin' ? '运动打卡' : '自由训练'),
+        setsCount: sets.length,
+        totalReps: sum('reps') + leftReps + rightReps,
+        leftReps,
+        rightReps,
+        totalSecs: sum('durationSeconds'),
+        maxWeight: Math.max(0, ...sets.map(st => Number(st.weightKg) || 0)),
+        volume,
+        sets
+      });
+    });
+  });
+  return records;
 }
 
 // 动作详情 + 历史记录与趋势图
@@ -1341,31 +1393,7 @@ async function showExerciseDetail(id, tab = 'info', chartMetric = 'primary') {
       ${tempoHtml}
     `;
   } else {
-    const sessions = (await getAll('sessions')).sort((a, b) => new Date(a.startedAt) - new Date(b.startedAt));
-    const records = [];
-    sessions.forEach(s => {
-      (s.exercises || []).forEach(e => {
-        if (e.exerciseId === id && Array.isArray(e.sets) && e.sets.length) {
-          const totalReps = e.sets.reduce((acc, st) => acc + (Number(st.reps) || 0) + (Number(st.leftReps) || 0) + (Number(st.rightReps) || 0), 0);
-          const totalSecs = e.sets.reduce((acc, st) => acc + (Number(st.durationSeconds) || 0), 0);
-          const maxWeight = Math.max(0, ...e.sets.map(st => Number(st.weightKg) || 0));
-          const volume = e.sets.reduce((acc, st) => {
-            const count = (Number(st.reps) || 0) + (Number(st.leftReps) || 0) + (Number(st.rightReps) || 0) || 1;
-            const w = Number(st.weightKg) || 0;
-            return acc + (w > 0 ? count * w : 0);
-          }, 0);
-          records.push({
-            date: s.startedAt,
-            setsCount: e.sets.length,
-            totalReps,
-            totalSecs,
-            maxWeight,
-            volume,
-            sets: e.sets
-          });
-        }
-      });
-    });
+    const records = collectExerciseHistoryRecords(await getAll('sessions'), id);
 
     const hasWeightData = records.some(r => r.maxWeight > 0 || r.volume > 0);
     const chartPoints = records.map(r => {
@@ -1393,6 +1421,7 @@ async function showExerciseDetail(id, tab = 'info', chartMetric = 'primary') {
         </div>
         ${svgChart}
       </div>
+      <div class="detail-export-row"><button type="button" class="small-btn blue" data-export-exercise-history="1">导出并分享该动作 CSV</button></div>
       <div class="detail-line"><b>历史完成明细（共 ${records.length} 次）</b><br>${
         recentFirst.length
           ? recentFirst.slice(0, 12).map(r => {
@@ -2822,10 +2851,57 @@ async function exportShareData(range = 'all') {
   shareText(text);
 }
 
+// 单个动作的 CSV：含该动作全部训练历史、次数/时长、负重/容量与累计趋势
+const EXERCISE_CSV_HEADER = ['训练日期', '训练时间', '课程', '动作类别', '动作', '模式', '组数', '总次数', '左侧次数', '右侧次数', '总时长秒', '最大重量kg', '单次容量kg×次', '累计次数', '累计时长秒', '累计容量kg×次', '分组明细', '备注', '身高cm', '体重kg'];
+
+async function exportExerciseHistoryCsv(exerciseId) {
+  const exercise = (await getAll('exercises')).find(e => e.id === exerciseId);
+  if (!exercise) { showToast('动作不存在，无法导出'); return; }
+  const records = collectExerciseHistoryRecords(await getAll('sessions'), exerciseId);
+  if (!records.length) { showToast('该动作暂无训练记录，无需导出'); return; }
+
+  const body = await getCurrentBody();
+  const kind = exercise.pureVideo ? '纯视频跟练' : typeLabel(exercise.type);
+  const rows = [EXERCISE_CSV_HEADER.slice()];
+  let totalReps = 0;
+  let totalSecs = 0;
+  let totalVolume = 0;
+
+  records.forEach(r => {
+    totalReps += r.totalReps;
+    totalSecs += r.totalSecs;
+    totalVolume += r.volume;
+    rows.push([
+      dateLabel(r.date), r.date, r.planName, exercise.muscle || '', exercise.name || '', kind,
+      r.setsCount,
+      r.totalReps || '',
+      r.leftReps || '',
+      r.rightReps || '',
+      r.totalSecs || '',
+      r.maxWeight || '',
+      r.volume || '',
+      totalReps,
+      totalSecs,
+      totalVolume,
+      r.sets.map(setDetailText).join('；'),
+      r.sets.map(st => st.videoNote).filter(Boolean).join('；'),
+      body?.height ?? '',
+      body?.weight ?? ''
+    ]);
+  });
+
+  const text = csvSerialize(rows);
+  const safeName = String(exercise.name || '动作').replace(/[\\/:*?"<>|]/g, '').trim() || '动作';
+  downloadFile(`fitlog-${safeName}-动作数据-${new Date().toISOString().slice(0, 10)}.csv`, '\uFEFF' + text, 'text/csv;charset=utf-8');
+  const copied = await copyText(text);
+  showToast(copied ? '该动作数据已下载并复制，正在调起系统分享…' : '该动作数据已下载，复制受限请在分享面板中手动选择文本');
+  shareText(text, `FitLog ${safeName} 动作数据`);
+}
+
 // 调起系统分享面板，由用户选择任意 AI 助手；不再强跳固定网站
-function shareText(text) {
+function shareText(text, title = 'FitLog 运动数据') {
   if (navigator.share) {
-    navigator.share({ title: 'FitLog 运动数据', text: text || '' })
+    navigator.share({ title, text: text || '' })
       .then(() => showToast('已调起系统分享，可选择任意 AI 助手'))
       .catch(err => {
         if (err && err.name === 'AbortError') showToast('已取消分享，数据仍在剪贴板中');
@@ -2937,7 +3013,12 @@ function bindEvents() {
     showExerciseDetail(activeDetailExerciseId, tabBtn.dataset.detailTab, activeChartMetric);
   });
 
-  $('detailContent').addEventListener('click', e => {
+  $('detailContent').addEventListener('click', async e => {
+    const exportBtn = e.target.closest('[data-export-exercise-history]');
+    if (exportBtn && activeDetailExerciseId) {
+      await exportExerciseHistoryCsv(activeDetailExerciseId);
+      return;
+    }
     const metricBtn = e.target.closest('[data-chart-metric]');
     if (!metricBtn || !activeDetailExerciseId) return;
     showExerciseDetail(activeDetailExerciseId, 'history', metricBtn.dataset.chartMetric);
