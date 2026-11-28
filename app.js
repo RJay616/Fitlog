@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.26';
+const APP_VERSION = '1.27';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -154,6 +154,9 @@ let speechProgressStartAt = 0;
 // 备份提醒（持久化）：记录上次导出 JSON 备份的时间戳
 const LAST_BACKUP_KEY = 'fitlog-last-backup-at';
 const BACKUP_REMIND_DAYS = 7;
+// 首次使用时间（备份提醒7天计时起点）与使用说明展示标记（同一台设备只弹一次）
+const FIRST_LAUNCH_KEY = 'fitlog-first-launch-at';
+const HELP_SHOWN_KEY = 'fitlog-help-shown';
 
 // 语音音色设置（持久化）
 const VOICE_SETTINGS_KEY = 'fitlog-voice-settings';
@@ -1495,7 +1498,7 @@ async function renderPlanEditorLists() {
     <div class="choice-row">
       <label class="choice-main">
         <input type="checkbox" class="plan-ex-check" value="${escapeHtml(e.id)}" ${selectedIds.has(e.id) ? 'checked' : ''}>
-        <span><b>${escapeHtml(e.name)}</b><small style="display:block;color:#8190a2;margin-top:2px">${escapeHtml(e.muscle)} · ${typeLabel(e.type)}（默认 ${e.defaultTarget?.sets ?? 3}组 × ${e.defaultTarget?.target ?? 12}）</small></span>
+        <span><b>${escapeHtml(e.name)}</b><small style="display:block;color:#8190a2;margin-top:2px">${escapeHtml(e.muscle)} · ${typeLabel(e.type)}</small></span>
       </label>
       <button type="button" class="mini-op-btn choice-edit-btn" data-edit-exercise="${escapeHtml(e.id)}" title="编辑此动作">✎ 编辑</button>
     </div>
@@ -2582,15 +2585,20 @@ async function exportJson() {
   showToast('JSON备份已导出到下载文件夹');
 }
 
-// 备份提醒：超过 N 天未备份则弹窗提示（备份文件保存在浏览器下载文件夹）
+// 备份提醒：用过 N 天且未备份才提示（备份文件保存在浏览器下载文件夹）
+// 计时起点：备份过=上次备份时间；没备份过=首次使用时间（避免首次打开就提示）
 function checkBackupReminder(force = false) {
   let last = 0;
   try { last = Number(localStorage.getItem(LAST_BACKUP_KEY)) || 0; } catch (_) {}
-  const elapsedDays = last ? (Date.now() - last) / 86400000 : Infinity;
+  let firstLaunch = 0;
+  try { firstLaunch = Number(localStorage.getItem(FIRST_LAUNCH_KEY)) || 0; } catch (_) {}
+  // 起点：上次备份时间 → 首次使用时间 → 当前时间（全都缺失时视为刚开始，不提示）
+  const base = last || firstLaunch || Date.now();
+  const elapsedDays = (Date.now() - base) / 86400000;
   if (!force && elapsedDays < BACKUP_REMIND_DAYS) return;
   const textEl = $('backupReminderText');
   if (textEl) {
-    if (!last) textEl.textContent = '你还没有备份过数据。导出 JSON 备份会保存在手机的下载文件夹，建议现在备份一次。';
+    if (!last) textEl.textContent = '你已使用一段时间还没有备份过数据。导出 JSON 备份会保存在手机的下载文件夹，建议现在备份一次。';
     else textEl.textContent = `距离上次备份已经 ${Math.floor(elapsedDays)} 天了。导出 JSON 备份会保存在手机的下载文件夹，建议现在备份一次。`;
   }
   openDialog('backupReminderDialog');
@@ -2929,7 +2937,7 @@ function bindEvents() {
   $('saveMoodBtn').addEventListener('click', saveMoodNoteFromDialog);
   $('viewMoodHistoryBtn').addEventListener('click', async () => { await renderMoodHistory(); openDialog('moodHistoryDialog'); });
   $('exportMoodBtn').addEventListener('click', exportMoodNotes);
-  $('moodExportToggle').addEventListener('change', e => { setMoodExportIncluded(e.target.checked); showToast(e.target.checked ? '已开启：导出训练数据时包含心情/状态记录（立即生效，无需点保存）' : '已关闭：导出训练数据不含心情/状态记录（立即生效）'); });
+  $('moodExportToggle').addEventListener('change', e => { setMoodExportIncluded(e.target.checked); showToast(e.target.checked ? '已开启：导出包含心情记录（立即生效）' : '已关闭：导出不含心情记录（立即生效）'); });
   $('moodHistoryList').addEventListener('click', async e => {
     const del = e.target.closest('[data-mood-delete]');
     if (!del) return;
@@ -3198,15 +3206,30 @@ async function init() {
     restoreSavedPage();
     $('storageStatus').textContent = '本地数据库已连接。';
 
-    // 若存在未完成的训练快照，询问是否继续；否则检查是否需要备份提醒
-    const snap = loadRunnerSnapshot();
-    if (snap) {
-      const pausedAt = snap.pausedAt ? new Date(snap.pausedAt).toLocaleString('zh-CN', { hour: '2-digit', minute: '2-digit' }) : '';
-      const infoEl = $('resumeTrainingText');
-      if (infoEl) infoEl.textContent = `“${snap.planName || '上次课程'}”尚未完成${pausedAt ? `（暂停于 ${pausedAt}）` : ''}，是否继续？`;
-      openDialog('resumeTrainingDialog');
+    // 首次使用：记录起点（备份7天计时用）；首次打开只弹一次使用说明，不弹备份提示
+    let firstLaunch = 0;
+    try { firstLaunch = Number(localStorage.getItem(FIRST_LAUNCH_KEY)) || 0; } catch (_) {}
+    if (!firstLaunch) {
+      firstLaunch = Date.now();
+      try { localStorage.setItem(FIRST_LAUNCH_KEY, String(firstLaunch)); } catch (_) {}
+    }
+    let helpShown = false;
+    try { helpShown = localStorage.getItem(HELP_SHOWN_KEY) === '1'; } catch (_) {}
+
+    if (!helpShown) {
+      try { localStorage.setItem(HELP_SHOWN_KEY, '1'); } catch (_) {}
+      openDialog('helpDialog');
     } else {
-      setTimeout(() => checkBackupReminder(), 600);
+      // 若存在未完成的训练快照，询问是否继续；否则检查是否需要备份提醒
+      const snap = loadRunnerSnapshot();
+      if (snap) {
+        const pausedAt = snap.pausedAt ? new Date(snap.pausedAt).toLocaleString('zh-CN', { hour: '2-digit', minute: '2-digit' }) : '';
+        const infoEl = $('resumeTrainingText');
+        if (infoEl) infoEl.textContent = `“${snap.planName || '上次课程'}”尚未完成${pausedAt ? `（暂停于 ${pausedAt}）` : ''}，是否继续？`;
+        openDialog('resumeTrainingDialog');
+      } else {
+        setTimeout(() => checkBackupReminder(), 600);
+      }
     }
   } catch (error) {
     console.error(error);
