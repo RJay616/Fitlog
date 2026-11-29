@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.35';
+const APP_VERSION = '1.36';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -33,7 +33,7 @@ const TEMPO_PRESETS = {
   stretch:   { group: '拉伸类', label: '静态拉伸', phases: [beat('展', 3, 'e'), beat('停', 8, 'h'), beat('收', 3, 'i')] }
 };
 
-// ===== 50 个居家/宾馆默认动作包（v1.18 新增，v1.26 调整顺序与内容）=====
+// ===== 63 个居家/宾馆默认动作包（v1.18 新增，v1.26 调整，v1.36 按课表原名补齐）=====
 
 const DEFAULT_ACTION_PACK = [
   // —— 首选四项（固定置顶）——
@@ -92,7 +92,20 @@ const DEFAULT_ACTION_PACK = [
   { name:'90/90 髋部旋转', muscle:'其他', type:'reps', notes:'坐姿双腿各成九十度，交替转髋，上身稳定。', cue:'上身别晃', target:12, tempoPhases:[beat('转',2,'e'),beat('停',1,'h'),beat('回',2,'i')] },
   { name:'髋屈肌拉伸', muscle:'腿部', type:'side', leftRight:true, notes:'弓步跪姿，前腿屈膝前推，后侧髋有拉伸感。', cue:'收臀前推，停三十秒', target:3, tempoPhases:[beat('推',3,'e'),beat('停',8,'h'),beat('收',3,'i')] },
   { name:'胸大肌门框拉伸', muscle:'胸', type:'side', leftRight:true, notes:'前臂贴门框，身体缓慢前转，胸前有拉伸感。', cue:'肩下沉，身体前转', target:3, tempoPhases:[beat('转',3,'e'),beat('停',8,'h'),beat('收',3,'i')] },
-  { name:'婴儿式', muscle:'其他', type:'time', notes:'跪坐前趴，额头贴地，双臂前伸放松。', cue:'随呼吸，放松背', target:30, tempoPhases:[beat('伏',5,'h'),beat('吸',3,'i'),beat('呼',4,'e')] }
+  { name:'婴儿式', muscle:'其他', type:'time', notes:'跪坐前趴，额头贴地，双臂前伸放松。', cue:'随呼吸，放松背', target:30, tempoPhases:[beat('伏',5,'h'),beat('吸',3,'i'),beat('呼',4,'e')] },
+  // —— v1.36 新增：按课表原名补齐，不替代、不改名 ——
+  { name:'弹力带推胸', muscle:'胸', type:'reps', notes:'弹力带绕背后，双手前推伸直，缓慢回放。', cue:'胸发力，别耸肩', target:15, tempoPhases:[beat('推',2,'e'),beat('停',1,'h'),beat('放',3,'i')] },
+  { name:'弹力带夹胸', muscle:'胸', type:'reps', notes:'弹力带绕背后，双臂向胸前夹合，缓慢回放。', cue:'微屈肘，胸发力', target:15, tempoPhases:[beat('夹',2,'e'),beat('停',1,'h'),beat('放',2,'i')] },
+  { name:'椅上臂屈伸', muscle:'手臂', type:'reps', notes:'坐椅边缘，双手扶椅面，身体下沉再撑起，腿可负重。', cue:'肩别耸，肘贴身', target:12, tempoPhases:[beat('下',2,'i'),beat('起',2,'e')] },
+  { name:'弹力带弯举', muscle:'手臂', type:'reps', notes:'踩住弹力带，双手握带向上弯举，缓慢放下。', cue:'肘不动，别借力', target:15, tempoPhases:[beat('起',2,'e'),beat('放',3,'i')] },
+  { name:'弹力带下压', muscle:'手臂', type:'reps', notes:'弹力带固定高处，双手握带向下压直手臂。', cue:'肘贴身，慢下压', target:15, tempoPhases:[beat('压',2,'e'),beat('放',2,'i')] },
+  { name:'凯格尔收缩', muscle:'核心', type:'reps', notes:'坐姿或仰卧，收紧盆底肌保持后完全放松，配合呼吸，别憋气。', cue:'收放都要慢，别绷太久', target:10, tempoPhases:[beat('收',5,'e'),beat('放',5,'i')] },
+  { name:'负重深蹲', muscle:'腿部', type:'reps', notes:'抱重物于胸前，膝对脚尖下蹲至大腿近水平再站起。', cue:'抱稳重物，膝别内扣', target:15, tempoPhases:[beat('下',3,'i'),beat('停',1,'h'),beat('起',2,'e')] },
+  { name:'保加利亚分腿蹲', muscle:'腿部', type:'side', leftRight:true, notes:'后脚垫高，前腿下蹲至大腿近水平，起身不锁膝。', cue:'前膝对脚尖，重心稳', target:10, tempoPhases:[beat('下',3,'i'),beat('停',1,'h'),beat('起',2,'e')] },
+  { name:'相扑宽距深蹲', muscle:'腿部', type:'reps', notes:'双脚宽于肩、脚尖外展，捧重物下蹲，膝对脚尖。', cue:'宽距站稳，背挺直', target:15, tempoPhases:[beat('下',3,'i'),beat('停',1,'h'),beat('起',2,'e')] },
+  { name:'弹力带侧抬腿', muscle:'腿部', type:'side', leftRight:true, notes:'弹力带套脚踝，侧身站稳，腿向侧面抬起后缓慢回收。', cue:'控制速度，别借力', target:15, tempoPhases:[beat('抬',2,'e'),beat('放',2,'i')] },
+  { name:'徒手深蹲', muscle:'腿部', type:'reps', notes:'双脚与肩同宽，膝对脚尖下蹲至大腿近水平，起身站直。', cue:'膝对脚尖，别塌腰', target:15, tempoPhases:[beat('下',3,'i'),beat('停',1,'h'),beat('起',2,'e')] },
+  { name:'徒手罗马尼亚硬拉', muscle:'臀腿', type:'reps', notes:'膝微屈，臀部后移，背挺直，感受大腿后侧拉伸后站起。', cue:'背挺直，臀后推', target:12, tempoPhases:[beat('俯',3,'i'),beat('停',1,'h'),beat('起',2,'e')] }
 ];
 
 // 统一生成默认动作记录：起势缓冲 15 秒、组间休息 40 秒，其余字段按 v1.16 规范
@@ -268,6 +281,44 @@ async function saveBodyStats({ height, weight, source = 'manual', recordedAt } =
   return record;
 }
 
+/* ===== 本周课表 ===== */
+const WEEKLY_META_KEY = 'weekly-schedule-v136';
+const WEEK_DAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+const WEEK_SLOTS = [
+  { key: 'morning', label: '上午' },
+  { key: 'afternoon', label: '下午' },
+  { key: 'evening', label: '晚上' }
+];
+
+// 课表数据：存 meta，结构 { cells: { '周一-morning': { text, planId } }, updatedAt }
+async function getWeeklySchedule() {
+  const list = await getAll('meta');
+  const found = list.find(m => m.key === WEEKLY_META_KEY);
+  return found?.value?.cells ? found.value : { cells: {}, updatedAt: null };
+}
+
+async function saveWeeklySchedule(schedule) {
+  await put('meta', { key: WEEKLY_META_KEY, value: { cells: schedule.cells || {}, updatedAt: nowIso() } });
+}
+
+const weeklyCellKey = (day, slot) => `${day}-${slot}`;
+
+// 汇总某天所有关联课程覆盖的部位（按动作 muscle 去重）
+function weeklyDayMuscles(day, cellMap, planMap, exerciseMap) {
+  const parts = new Set();
+  for (const slot of WEEK_SLOTS) {
+    const cell = cellMap[weeklyCellKey(day, slot.key)];
+    if (!cell?.planId) continue;
+    const plan = planMap.get(cell.planId);
+    if (!plan) continue;
+    for (const item of plan.items || []) {
+      const muscle = exerciseMap.get(item.exerciseId)?.muscle;
+      if (muscle) parts.add(muscle);
+    }
+  }
+  return [...parts];
+}
+
 /* ===== 心情 / 训练状态记录 ===== */
 const MOOD_EXPORT_KEY = 'fitlog-mood-include-export';
 
@@ -284,19 +335,27 @@ async function getMoodNotes() {
   return list.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
 }
 
-// 训练完成后记心情时，关联刚保存的那次训练（首页训练记录据此展示心情）
+// 训练完成后记心情时，关联刚保存的那次训练；训练卡片「补记心情」也走这里
 let pendingMoodSessionId = null;
+let pendingMoodEditId = null;
 
 async function saveMoodNoteFromDialog() {
   const input = $('moodText');
   const content = (input?.value || '').trim();
   if (!content) { showToast('写点内容再保存吧'); return; }
-  await put('moodNotes', { id: makeId(), content, createdAt: nowIso(), sessionId: pendingMoodSessionId || null });
+  if (pendingMoodEditId) {
+    const existing = (await getAll('moodNotes')).find(n => n.id === pendingMoodEditId);
+    if (existing) await put('moodNotes', { ...existing, content, updatedAt: nowIso() });
+  } else {
+    await put('moodNotes', { id: makeId(), content, createdAt: nowIso(), sessionId: pendingMoodSessionId || null });
+  }
   pendingMoodSessionId = null;
+  pendingMoodEditId = null;
   input.value = '';
   closeDialog('moodDialog');
-  if (currentPage === 'home') await renderHome();
-  showToast('已保存，返回主界面');
+  await renderHome();
+  if (currentPage === 'history') await renderHistory();
+  showToast('已保存');
 }
 
 async function renderMoodHistory() {
@@ -308,11 +367,30 @@ async function renderMoodHistory() {
     : '<div class="list-card empty-state">还没有心情记录。</div>';
 }
 
-async function openMoodDialog(sessionId = null) {
-  pendingMoodSessionId = sessionId;
+async function openMoodDialog(sessionId = null, editId = null) {
+  // 兼容 bindEvents 里把 click 事件当参数传进来的情况（快捷入口）
+  const sid = (sessionId && typeof sessionId === 'string') ? sessionId : null;
+  const eid = (editId && typeof editId === 'string') ? editId : null;
+  pendingMoodSessionId = sid;
+  pendingMoodEditId = eid;
+  const input = $('moodText');
+  if (input) input.value = '';
+  if (eid) {
+    const existing = (await getAll('moodNotes')).find(n => n.id === eid);
+    if (input && existing) input.value = existing.content || '';
+  }
+  const title = $('moodDialogTitle');
+  if (title) title.textContent = sid ? '补记心情' : '心情记录';
   const toggle = $('moodExportToggle');
   if (toggle) toggle.checked = moodExportIncluded();
   openDialog('moodDialog');
+}
+
+// 训练卡片补记/修改心情：点按钮时按 sessionId 找已有心情，有则编辑、无则新增
+async function openSessionMoodDialog(sessionId) {
+  const notes = (await getAll('moodNotes')).filter(n => n.sessionId === sessionId);
+  notes.sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+  await openMoodDialog(sessionId, notes[0]?.id || null);
 }
 
 async function exportMoodNotes() {
@@ -837,6 +915,75 @@ async function migrateActionPackLatest() {
   await put('meta', { key: META_KEY, value: { at: nowIso(), added } });
 }
 
+// v1.36：按课表原名补齐 12 个动作（弹力带推胸等），不覆盖用户已有或改过的同名动作
+async function migrateActionPackV136() {
+  const META_KEY = 'default-action-pack-v136';
+  const metaList = await getAll('meta');
+  if (metaList.find(m => m.key === META_KEY)) return;
+  const exercises = await getAll('exercises');
+  const existingNames = new Set(exercises.map(e => e.name));
+  const added = [];
+  for (const s of DEFAULT_ACTION_PACK) {
+    if (!existingNames.has(s.name)) {
+      await put('exercises', makePackRecord(s));
+      existingNames.add(s.name);
+      added.push(s.name);
+    }
+  }
+  await put('meta', { key: META_KEY, value: { at: nowIso(), added } });
+}
+
+// v1.36：三个默认热身课程，首次播种；同名课程已存在则跳过，绝不覆盖用户自建课程
+const DEFAULT_WARMUP_PLANS = [
+  { name: '跑步热身', items: [
+    { name: '开合步', sets: 1, target: 20, restSeconds: 15 },
+    { name: '原地高抬腿', sets: 1, target: 20, restSeconds: 15 },
+    { name: '猫牛式', sets: 1, target: 12, restSeconds: 15 },
+    { name: '90/90 髋部旋转', sets: 1, target: 12, restSeconds: 15 },
+    { name: '髋屈肌拉伸', sets: 1, target: 3, restSeconds: 15 }
+  ] },
+  { name: '臀腿热身', items: [
+    { name: '开合步', sets: 1, target: 20, restSeconds: 15 },
+    { name: '猫牛式', sets: 1, target: 12, restSeconds: 15 },
+    { name: '90/90 髋部旋转', sets: 1, target: 12, restSeconds: 15 },
+    { name: '蚌式开合', sets: 1, target: 15, restSeconds: 15 },
+    { name: '徒手深蹲', sets: 1, target: 10, restSeconds: 15 },
+    { name: '靠墙静蹲', sets: 1, target: 30, restSeconds: 15 }
+  ] },
+  { name: '胸腹臂热身', items: [
+    { name: '开合步', sets: 1, target: 20, restSeconds: 15 },
+    { name: '猫牛式', sets: 1, target: 12, restSeconds: 15 },
+    { name: '胸大肌门框拉伸', sets: 1, target: 3, restSeconds: 15 },
+    { name: '面拉', sets: 1, target: 15, restSeconds: 15 },
+    { name: '弹力带划船', sets: 1, target: 15, restSeconds: 15 }
+  ] }
+];
+
+async function seedDefaultWarmupPlans() {
+  const META_KEY = 'default-warmup-plans-v136';
+  const metaList = await getAll('meta');
+  if (metaList.find(m => m.key === META_KEY)) return;
+  const exercises = await getAll('exercises');
+  const byName = new Map(exercises.map(e => [e.name, e.id]));
+  const plans = await getAll('plans');
+  const existingNames = new Set(plans.map(p => p.name));
+  const added = [];
+  for (const plan of DEFAULT_WARMUP_PLANS) {
+    if (existingNames.has(plan.name)) continue;
+    const items = plan.items.map(i => ({
+      exerciseId: byName.get(i.name),
+      sets: i.sets, target: i.target, restSeconds: i.restSeconds
+    })).filter(i => i.exerciseId);
+    await put('plans', {
+      id: makeId(), name: plan.name, items,
+      builtIn: true, createdAt: nowIso(), updatedAt: nowIso()
+    });
+    existingNames.add(plan.name);
+    added.push(plan.name);
+  }
+  await put('meta', { key: META_KEY, value: { at: nowIso(), added } });
+}
+
 // v1.34：把内置动作里「保持/停顿」节拍的老蓝色改成新黄色，不动用户自建动作
 async function migrateBeatHoldColorV134() {
   const META_KEY = 'beat-hold-color-v134';
@@ -875,6 +1022,7 @@ function navigate(page, options = {}) {
     renderExercises();
   }
   if (page === 'plans') renderPlans();
+  if (page === 'weekly') renderWeeklyTable();
   if (page === 'history') renderHistory();
   if (page === 'data') {
     updateStorageStatus();
@@ -1078,8 +1226,9 @@ async function buildSessionMoodMap() {
 }
 
 function sessionCardHtml(s, moodMap = null) {
-  const actions = `<div class="card-actions"><button class="small-btn" data-session-detail="${escapeHtml(s.id)}">查看详情</button><button class="small-btn danger-text" data-session-delete="${escapeHtml(s.id)}">删除记录</button></div>`;
   const mood = moodMap?.get(s.id);
+  const moodBtnLabel = mood ? '修改心情' : '补记心情';
+  const actions = `<div class="card-actions"><button class="small-btn" data-session-detail="${escapeHtml(s.id)}">查看详情</button><button class="small-btn" data-session-mood="${escapeHtml(s.id)}">${moodBtnLabel}</button><button class="small-btn danger-text" data-session-delete="${escapeHtml(s.id)}">删除记录</button></div>`;
   const moodHtml = mood ? `<div class="session-mood">心情记录：${escapeHtml(mood)}</div>` : '';
   if (s.kind === 'checkin') {
     const c = s.checkin || {};
@@ -1633,6 +1782,83 @@ async function renderPlans() {
         </article>`;
       }).join('')
     : '<div class="list-card empty-state">还没有训练课程。点击右上角新建第一套课程。</div>';
+}
+
+/* ===== 本周课表渲染与编辑 ===== */
+async function renderWeeklyTable() {
+  const wrap = $('weeklyTableWrap');
+  if (!wrap) return;
+  const schedule = await getWeeklySchedule();
+  const cellMap = schedule.cells;
+  const plans = await getAll('plans');
+  const planMap = new Map(plans.map(p => [p.id, p]));
+  const exercises = await getAll('exercises');
+  const exerciseMap = new Map(exercises.map(e => [e.id, e]));
+
+  const head = `<thead><tr><th>日期</th><th>上午</th><th>下午</th><th>晚上</th><th>部位</th></tr></thead>`;
+  const body = WEEK_DAYS.map(day => {
+    const cells = WEEK_SLOTS.map(slot => {
+      const cell = cellMap[weeklyCellKey(day, slot.key)];
+      const text = cell?.text ? `<span class="weekly-cell-text">${escapeHtml(cell.text)}</span>` : '';
+      const plan = cell?.planId ? planMap.get(cell.planId) : null;
+      const planHtml = plan
+        ? `<button type="button" class="weekly-plan-link" data-weekly-view-plan="${escapeHtml(plan.id)}">${escapeHtml(plan.name)} ›</button>`
+        : (cell?.planId ? '<span class="weekly-cell-text muted">课程已删除</span>' : '');
+      const inner = (text || planHtml)
+        ? `${text}${planHtml}<button type="button" class="weekly-edit-cell" data-weekly-cell="${escapeHtml(day)}|${slot.key}" title="编辑">✎</button>`
+        : `<button type="button" class="weekly-empty-cell" data-weekly-cell="${escapeHtml(day)}|${slot.key}">＋ 添加</button>`;
+      return `<td class="weekly-cell">${inner}</td>`;
+    }).join('');
+    const muscles = weeklyDayMuscles(day, cellMap, planMap, exerciseMap);
+    const muscleHtml = muscles.length
+      ? muscles.map(m => `<span class="weekly-muscle-tag">${escapeHtml(m)}</span>`).join('')
+      : '<span class="muted">—</span>';
+    return `<tr><td class="weekly-day">${day}</td>${cells}<td class="weekly-muscles">${muscleHtml}</td></tr>`;
+  }).join('');
+  wrap.innerHTML = `<table class="weekly-table">${head}<tbody>${body}</tbody></table>`;
+}
+
+let weeklyEditingCell = null;
+
+async function openWeeklyCellEditor(day, slot) {
+  weeklyEditingCell = { day, slot };
+  const schedule = await getWeeklySchedule();
+  const cell = schedule.cells[weeklyCellKey(day, slot)] || {};
+  const slotLabel = WEEK_SLOTS.find(s => s.key === slot)?.label || slot;
+  $('weeklyCellTitle').textContent = `${day} · ${slotLabel}`;
+  $('weeklyCellText').value = cell.text || '';
+  const select = $('weeklyCellPlan');
+  const plans = (await getAll('plans')).sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+  select.innerHTML = '<option value="">不关联课程</option>' + plans.map(p =>
+    `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`).join('');
+  select.value = cell.planId && plans.some(p => p.id === cell.planId) ? cell.planId : '';
+  openDialog('weeklyCellDialog');
+}
+
+async function saveWeeklyCell() {
+  if (!weeklyEditingCell) return;
+  const schedule = await getWeeklySchedule();
+  const text = ($('weeklyCellText').value || '').trim();
+  const planId = $('weeklyCellPlan').value || '';
+  const key = weeklyCellKey(weeklyEditingCell.day, weeklyEditingCell.slot);
+  if (text || planId) schedule.cells[key] = { text, planId };
+  else delete schedule.cells[key];
+  await saveWeeklySchedule(schedule);
+  closeDialog('weeklyCellDialog');
+  weeklyEditingCell = null;
+  await renderWeeklyTable();
+  showToast('课表已保存');
+}
+
+async function clearWeeklyCell() {
+  if (!weeklyEditingCell) return;
+  const schedule = await getWeeklySchedule();
+  delete schedule.cells[weeklyCellKey(weeklyEditingCell.day, weeklyEditingCell.slot)];
+  await saveWeeklySchedule(schedule);
+  closeDialog('weeklyCellDialog');
+  weeklyEditingCell = null;
+  await renderWeeklyTable();
+  showToast('本格已清除');
 }
 
 async function openPlanEditor(plan = null) {
@@ -2915,7 +3141,8 @@ async function exportJson() {
     plans: await getAll('plans'),
     sessions: await getAll('sessions'),
     bodyStats: await getAll('bodyStats'),
-    moodNotes: await getAll('moodNotes')
+    moodNotes: await getAll('moodNotes'),
+    weeklySchedule: await getWeeklySchedule()
   };
   downloadFile(`fitlog-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(backup, null, 2), 'application/json');
   try { localStorage.setItem(LAST_BACKUP_KEY, String(Date.now())); } catch (_) {}
@@ -3044,6 +3271,7 @@ async function importJson(file) {
     for (const item of parsed.sessions) if (item && item.id) await put('sessions', item);
     for (const item of parsed.bodyStats || []) if (item && item.id) await put('bodyStats', item);
     for (const item of parsed.moodNotes || []) if (item && item.id) await put('moodNotes', item);
+    if (parsed.weeklySchedule && parsed.weeklySchedule.cells) await saveWeeklySchedule(parsed.weeklySchedule);
     showToast('备份恢复成功');
     await refreshCurrentPage();
   } catch (error) {
@@ -3195,6 +3423,7 @@ async function refreshCurrentPage() {
   await renderHome();
   if (currentPage === 'exercises') await renderExercises();
   if (currentPage === 'plans') await renderPlans();
+  if (currentPage === 'weekly') await renderWeeklyTable();
   if (currentPage === 'history') await renderHistory();
   if (currentPage === 'data') await updateStorageStatus();
 }
@@ -3307,6 +3536,20 @@ function bindEvents() {
     const metricBtn = e.target.closest('[data-chart-metric]');
     if (!metricBtn || !activeDetailExerciseId) return;
     showExerciseDetail(activeDetailExerciseId, 'history', metricBtn.dataset.chartMetric);
+  });
+
+  // 本周课表事件
+  $('editWeeklyBtn').addEventListener('click', () => {
+    showToast('点表格里任意格子即可填写或关联课程');
+    document.querySelector('.weekly-table')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  });
+  $('weeklyCellSaveBtn').addEventListener('click', saveWeeklyCell);
+  $('weeklyCellClearBtn').addEventListener('click', clearWeeklyCell);
+  $('clearWeeklyBtn').addEventListener('click', async () => {
+    if (!confirm('确定清空本周课表的所有安排吗？')) return;
+    await saveWeeklySchedule({ cells: {} });
+    await renderWeeklyTable();
+    showToast('本周课表已清空');
   });
 
   // 课程事件
@@ -3559,6 +3802,14 @@ function bindEvents() {
       }
     }
     if (target.dataset.viewPlan) showPlanDetail(target.dataset.viewPlan);
+    if (target.dataset.weeklyViewPlan) { showPlanDetail(target.dataset.weeklyViewPlan); return; }
+    if (target.dataset.weeklyCell) {
+      const [day, slot] = target.dataset.weeklyCell.split('|');
+      if (WEEK_DAYS.includes(day) && WEEK_SLOTS.some(s => s.key === slot)) {
+        await openWeeklyCellEditor(day, slot);
+      }
+      return;
+    }
     if (target.dataset.editPlan) {
       const p = (await getAll('plans')).find(x => x.id === target.dataset.editPlan);
       if (p) openPlanEditor(p);
@@ -3570,6 +3821,7 @@ function bindEvents() {
     }
     if (target.dataset.startPlan) startPlan(target.dataset.startPlan);
     if (target.dataset.sessionDetail) showSessionDetail(target.dataset.sessionDetail);
+    if (target.dataset.sessionMood) { await openSessionMoodDialog(target.dataset.sessionMood); return; }
     if (target.dataset.sessionDelete && confirm('确定删除这条训练记录吗？删除后无法恢复。')) {
       await remove('sessions', target.dataset.sessionDelete);
       await refreshCurrentPage();
@@ -3616,6 +3868,8 @@ async function init() {
     await migrateActionPackV126();
     await migrateActionPackLatest();
     await migrateBeatHoldColorV134();
+    await migrateActionPackV136();
+    await seedDefaultWarmupPlans();
     await populateCategorySelects();
     await renderHome();
 

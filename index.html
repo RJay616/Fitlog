@@ -49,7 +49,7 @@
       </article>
       <div class="section-heading"><h2>快捷入口</h2></div>
       <div class="quick-grid">
-        <button class="quick-card" data-go="plans"><span class="quick-icon">▦</span><b>课程</b><small>编排你的训练</small></button>
+        <button class="quick-card" data-go="weekly"><span class="quick-icon">▦</span><b>本周课表</b><small>安排一周训练</small></button>
         <button class="quick-card" id="quickCheckinBtn"><span class="quick-icon">✓</span><b>运动打卡</b><small>跑步或其他</small></button>
         <button class="quick-card" id="quickMoodBtn"><span class="quick-icon">☺</span><b>心情记录</b><small>心情与训练状态</small></button>
         <button class="quick-card" id="quickExportShareBtn"><span class="quick-icon">✦</span><b>导出数据并分享</b><small>下载、复制并分享</small></button>
@@ -89,6 +89,25 @@
         <button id="addPlanBtn" class="primary-small">＋ 新建</button>
       </div>
       <div id="planList" class="stack-list"></div>
+    </section>
+
+    <section id="page-weekly" class="page">
+      <div class="page-heading">
+        <div>
+          <div class="eyebrow">WEEKLY SCHEDULE</div>
+          <h1>本周课表</h1>
+          <p>周一至周日，每天安排上午 / 下午 / 晚上三个时段。</p>
+        </div>
+        <button id="editWeeklyBtn" class="primary-small">✎ 编辑</button>
+      </div>
+      <div class="info-card">
+        <b>使用说明</b>
+        <p>每个格子可填写自己的安排（如“跑步 5km”），也可关联一个已有课程。点课程名可查看动作详情；表格右列自动汇总当天课程覆盖的训练部位。</p>
+      </div>
+      <div id="weeklyTableWrap" class="weekly-table-wrap"></div>
+      <div class="dialog-actions" style="margin-top:12px">
+        <button type="button" class="small-btn" id="clearWeeklyBtn">清空本周课表</button>
+      </div>
     </section>
 
     <section id="page-history" class="page">
@@ -276,7 +295,7 @@
   <!-- 心情 / 训练状态记录 -->
   <dialog id="moodDialog" class="app-dialog">
     <div class="dialog-head">
-      <h2>心情记录</h2>
+      <h2 id="moodDialogTitle">心情记录</h2>
       <button type="button" class="icon-btn" data-close="moodDialog">×</button>
     </div>
     <p class="dialog-hint">随手记下当时的心情、训练状态，或任何想跟踪的身体数据。保存时会自动记录时间。</p>
@@ -518,6 +537,25 @@
     </div>
     <div id="planDetailContent"></div>
     <div class="dialog-actions"><button type="button" class="primary-btn" data-close="planDetailDialog">完成</button></div>
+  </dialog>
+
+  <!-- 本周课表：编辑单个时段格子 -->
+  <dialog id="weeklyCellDialog" class="app-dialog">
+    <div class="dialog-head">
+      <h2 id="weeklyCellTitle">编辑时段</h2>
+      <button type="button" class="icon-btn" data-close="weeklyCellDialog">×</button>
+    </div>
+    <div class="form-row">
+      <label>文字安排（选填）<input id="weeklyCellText" type="text" maxlength="40" placeholder="如：跑步 5km、休息、拉伸"></label>
+    </div>
+    <div class="form-row">
+      <label>关联课程（选填）<select id="weeklyCellPlan"><option value="">不关联课程</option></select></label>
+    </div>
+    <p class="hint">文字和课程可以都填；表格里点课程名可查看动作详情。</p>
+    <div class="dialog-actions">
+      <button type="button" class="small-btn danger-text" id="weeklyCellClearBtn">清除本格</button>
+      <button type="button" class="primary-btn" id="weeklyCellSaveBtn">保存</button>
+    </div>
   </dialog>
 
   <!-- 课程预览：编辑中课程的组成与预计用时 -->

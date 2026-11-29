@@ -347,6 +347,22 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
 .cache-row em{display:block;font-style:normal;color:var(--muted);font-size:11px;margin-top:3px}
 .cache-actions{display:flex;gap:8px;margin-top:10px}
 
+/* 本周课表 */
+.weekly-table-wrap{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:8px}
+.weekly-table{width:100%;border-collapse:collapse;table-layout:fixed;min-width:560px;font-size:11px}
+.weekly-table th,.weekly-table td{border:1px solid var(--line);padding:7px 5px;vertical-align:top;text-align:left}
+.weekly-table th{background:#eef4fb;color:#2b4a6b;font-weight:700;text-align:center;white-space:nowrap}
+.weekly-table th:first-child,.weekly-table th:last-child{width:74px}
+.weekly-day{font-weight:700;color:var(--ink);white-space:nowrap;text-align:center;vertical-align:middle}
+.weekly-cell{height:64px;line-height:1.5}
+.weekly-cell-text{display:block;color:var(--ink);word-break:break-word;margin-bottom:3px}
+.weekly-plan-link{display:inline-block;border:0;background:#e3f0ff;color:#1257a0;border-radius:7px;padding:3px 6px;font-size:11px;font-weight:600;cursor:pointer;margin-bottom:3px;max-width:100%;word-break:break-word}
+.weekly-edit-cell{border:0;background:transparent;color:#8fa1b5;cursor:pointer;font-size:12px;padding:0 3px}
+.weekly-empty-cell{border:1px dashed #b9c8da;background:transparent;color:#9aabbe;border-radius:7px;padding:6px 4px;font-size:11px;cursor:pointer;width:100%}
+.weekly-muscles{vertical-align:middle;text-align:center}
+.weekly-muscle-tag{display:inline-block;background:#eaf6ee;color:#2f7a4d;border-radius:9px;padding:2px 6px;font-size:10px;margin:1px;white-space:nowrap}
+.muted{color:var(--muted)}
+
 @media(min-width:650px){
   main{padding-top:25px}
   .hero-card{padding:18px}
