@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.31';
+const APP_VERSION = '1.32';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -1526,29 +1526,44 @@ function estimatePlanMinutes(items, exerciseMap) {
   return seconds > 0 ? Math.max(1, Math.round(seconds / 60)) : 0;
 }
 
-async function showPlanDetail(id) {
-  const plan = (await getAll('plans')).find(p => p.id === id);
-  if (!plan) return;
-  const exercises = await getAll('exercises');
-  const map = new Map(exercises.map(e => [e.id, e]));
-  const items = plan.items || [];
-  const minutes = estimatePlanMinutes(items, map);
-  $('planDetailTitle').textContent = plan.name;
+// 课程信息 HTML（查看课程 / 编辑中预览共用）
+function buildPlanDetailHtml(items, exerciseMap) {
+  const minutes = estimatePlanMinutes(items, exerciseMap);
   const rows = items.length
     ? items.map((item, idx) => {
-        const ex = map.get(item.exerciseId);
+        const ex = exerciseMap.get(item.exerciseId);
         const name = ex ? ex.name : '已删除动作';
         const secs = estimatePlanItemSeconds(item, ex);
         const detail = `${item.sets} 组 × ${item.target} ${ex?.type === 'time' ? '秒' : '次'} · 组间休息 ${item.restSeconds} 秒 · 约 ${Math.max(1, Math.round(secs / 60))} 分钟`;
         return `<div class="plan-detail-row"><b>${idx + 1}. ${escapeHtml(name)}</b><small>${escapeHtml(detail)}</small></div>`;
       }).join('')
     : '<div class="empty-state">这个课程还没有添加动作。</div>';
-  $('planDetailContent').innerHTML = `
+  return `
     <div class="detail-line"><b>预计计划用时：</b>约 ${minutes} 分钟（含起势准备与组间休息，按当前节拍估算）</div>
     <div class="detail-line"><b>课程组成（共 ${items.length} 项）</b></div>
     ${rows}
   `;
+}
+
+async function showPlanDetail(id) {
+  const plan = (await getAll('plans')).find(p => p.id === id);
+  if (!plan) return;
+  const exercises = await getAll('exercises');
+  const map = new Map(exercises.map(e => [e.id, e]));
+  $('planDetailTitle').textContent = plan.name;
+  $('planDetailContent').innerHTML = buildPlanDetailHtml(plan.items || [], map);
   openDialog('planDetailDialog');
+}
+
+// 预览编辑中的课程：基于草稿动作与参数，不写入数据库
+async function previewPlanDraft() {
+  syncDraftItemsFromDom();
+  const exercises = await getAll('exercises');
+  const map = new Map(exercises.map(e => [e.id, e]));
+  const items = draftPlanItems.filter(i => map.has(i.exerciseId));
+  $('planPreviewTitle').textContent = '预览：' + ($('planName').value.trim() || '未命名课程');
+  $('planPreviewContent').innerHTML = buildPlanDetailHtml(items, map);
+  openDialog('planPreviewDialog');
 }
 
 async function renderPlans() {
@@ -1696,6 +1711,11 @@ async function handleQuickCustomExerciseForPlan() {
 async function savePlan(event) {
   event.preventDefault();
   syncDraftItemsFromDom();
+  const planName = $('planName').value.trim();
+  if (!planName) {
+    showToast('请填写课程名称');
+    return;
+  }
   const exercises = await getAll('exercises');
   const byId = new Map(exercises.map(e => [e.id, e]));
   const oldId = $('planId').value;
@@ -1707,11 +1727,12 @@ async function savePlan(event) {
   }
   await put('plans', {
     id: oldId || makeId(),
-    name: $('planName').value.trim(),
+    name: planName,
     items: validItems,
     createdAt: old?.createdAt || nowIso(),
     updatedAt: nowIso()
   });
+  closeDialog('planPreviewDialog');
   closeDialog('planDialog');
   await renderPlans();
   showToast('课程已保存');
@@ -3122,6 +3143,9 @@ function bindEvents() {
   // 课程事件
   $('addPlanBtn').addEventListener('click', () => openPlanEditor());
   $('planForm').addEventListener('submit', savePlan);
+  $('previewPlanBtn').addEventListener('click', previewPlanDraft);
+  $('previewBackToEditBtn').addEventListener('click', () => closeDialog('planPreviewDialog'));
+  $('previewSavePlanBtn').addEventListener('click', savePlan);
   let planSearchTimer = null;
   $('planExerciseSearch').addEventListener('input', () => {
     syncDraftItemsFromDom();

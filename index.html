@@ -15,7 +15,7 @@
     <div class="brand"><div class="brand-mark">F</div><div><strong>FitLog</strong><small>我的私人运动教练</small></div></div>
     <div class="topbar-actions">
       <button id="helpBtn" class="help-btn" type="button" title="使用说明" aria-label="使用说明">?</button>
-      <span class="version-badge" id="appVersion">v1.31</span>
+      <span class="version-badge" id="appVersion">v1.32</span>
       <button id="installBtn" class="install-btn hidden" type="button">安装</button>
     </div>
   </header>
@@ -149,7 +149,7 @@
       </div>
       <div class="info-card">
         <b>版本信息</b>
-        <p>FitLog <span id="appVersionData">v1.31</span> · PWA · IndexedDB 本地存储</p>
+        <p>FitLog <span id="appVersionData">v1.32</span> · PWA · IndexedDB 本地存储</p>
         <p id="storageStatus">正在检查本地数据库……</p>
       </div>
     </section>
@@ -480,6 +480,7 @@
 
       <div class="dialog-actions">
         <button type="button" class="secondary-btn" data-close="planDialog">取消</button>
+        <button type="button" class="secondary-btn" id="previewPlanBtn">预览课程</button>
         <button type="submit" class="primary-btn">保存课程</button>
       </div>
     </form>
@@ -493,6 +494,19 @@
     </div>
     <div id="planDetailContent"></div>
     <div class="dialog-actions"><button type="button" class="primary-btn" data-close="planDetailDialog">完成</button></div>
+  </dialog>
+
+  <!-- 课程预览：编辑中课程的组成与预计用时 -->
+  <dialog id="planPreviewDialog" class="app-dialog">
+    <div class="dialog-head">
+      <h2 id="planPreviewTitle">课程预览</h2>
+      <button type="button" class="icon-btn" data-close="planPreviewDialog">×</button>
+    </div>
+    <div id="planPreviewContent"></div>
+    <div class="dialog-actions">
+      <button type="button" class="secondary-btn" id="previewBackToEditBtn">继续编辑</button>
+      <button type="button" class="primary-btn" id="previewSavePlanBtn">保存课程</button>
+    </div>
   </dialog>
 
   <!-- 动作详情 / 历史趋势弹窗 -->
