@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.33';
+const APP_VERSION = '1.34';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -11,8 +11,8 @@ const DEFAULT_CATEGORIES = ['臀腿', '腰腹', '胸', '背', '肩', '手臂', '
 
 // 阶段默认配色：呼气红 / 保持停顿黄 / 吸气绿（均可在编辑器里自定义）
 const PHASE_COLOR = { exhale: '#ef4444', hold: '#f59e0b', inhale: '#22c55e', other: '#3b82f6' };
-// 节拍配色：呼气/发力=红，保持/停顿=蓝，吸气/还原=绿；节拍描述统一用一个字
-const BEAT_COLOR = { e: '#ef4444', h: '#3b82f6', i: '#22c55e' };
+// 节拍配色：呼气/发力=红，保持/停顿=黄，吸气/还原=绿；节拍描述统一用一个字
+const BEAT_COLOR = { e: '#ef4444', h: '#f59e0b', i: '#22c55e' };
 const beat = (label, seconds, tone) => ({ label, seconds, color: BEAT_COLOR[tone], voice: label });
 
 // ===== 节拍模板：按默认动作分类，描述文字统一单字 =====
@@ -133,6 +133,7 @@ let toastTimer;
 let deferredInstallPrompt = null;
 let runner = null;
 let timerHandle = null;
+let runnerClockTimer = null; // 本次课程累计计时器（含暂停时间）
 // 训练进度快照（同一会话内可恢复）
 const RUNNER_SNAPSHOT_KEY = 'fitlog-runner-snapshot';
 // 会话标记：进程被杀后 sessionStorage 清空，用于判断是「重新打开」还是「同会话刷新」
@@ -828,6 +829,28 @@ async function migrateActionPackLatest() {
     }
   }
   await put('meta', { key: META_KEY, value: { at: nowIso(), added } });
+}
+
+// v1.34：把内置动作里「保持/停顿」节拍的老蓝色改成新黄色，不动用户自建动作
+async function migrateBeatHoldColorV134() {
+  const META_KEY = 'beat-hold-color-v134';
+  const metaList = await getAll('meta');
+  if (metaList.find(m => m.key === META_KEY)) return;
+  const exercises = await getAll('exercises');
+  let updated = 0;
+  for (const e of exercises) {
+    if (!e.builtIn || !Array.isArray(e.tempoPhases)) continue;
+    let changed = false;
+    const phases = e.tempoPhases.map(p => {
+      if (p && p.color === '#3b82f6') { changed = true; return { ...p, color: '#f59e0b' }; }
+      return p;
+    });
+    if (changed) {
+      await put('exercises', { ...e, tempoPhases: phases });
+      updated += 1;
+    }
+  }
+  await put('meta', { key: META_KEY, value: { at: nowIso(), updated } });
 }
 
 function navigate(page, options = {}) {
@@ -1814,6 +1837,30 @@ async function resumeTrainingFromSnapshot() {
   }
 }
 
+// 本次课程累计用时：从开始训练起算，暂停时间也计入（墙钟时间差）
+function formatElapsedClock(startedAt) {
+  const secs = Math.max(0, Math.floor((Date.now() - new Date(startedAt).getTime()) / 1000));
+  const h = Math.floor(secs / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  const s = secs % 60;
+  return h > 0
+    ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+    : `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+function updateRunnerClock() {
+  const el = $('runnerClock');
+  if (!el || !runner?.session?.startedAt) return;
+  el.textContent = formatElapsedClock(runner.session.startedAt);
+}
+function startRunnerClock() {
+  stopRunnerClock();
+  updateRunnerClock();
+  runnerClockTimer = setInterval(updateRunnerClock, 1000);
+}
+function stopRunnerClock() {
+  if (runnerClockTimer) { clearInterval(runnerClockTimer); runnerClockTimer = null; }
+}
+
 // 暂停当前训练：停止计时器、视频、语音，并保存快照
 function pauseRunner() {
   if (!runner || runner.phase === 'done') return;
@@ -2292,6 +2339,7 @@ function startCountdownLoop(mode) {
 
 function renderRunner() {
   if (!runner) return;
+  if (!runnerClockTimer) startRunnerClock();
   const item = currentRunnerItem();
   const exercise = item.exercise;
   const totalSets = runner.items.reduce((sum, i) => sum + i.sets, 0);
@@ -2683,6 +2731,7 @@ function stopRunnerTimer() {
 async function finishSession(openMood = false) {
   if (!runner) return;
   stopRunnerTimer();
+  stopRunnerClock();
   clearRunnerSnapshot();
   hideResumeFloat();
   stopAllVideos();
@@ -2705,6 +2754,7 @@ async function finishSession(openMood = false) {
 }
 
 function closeRunner() {
+  stopRunnerClock();
   if (!runner) {
     stopAllVideos();
     cancelSpeech();
@@ -3496,6 +3546,7 @@ async function init() {
     await migrateActionPack();
     await migrateActionPackV126();
     await migrateActionPackLatest();
+    await migrateBeatHoldColorV134();
     await populateCategorySelects();
     await renderHome();
 
