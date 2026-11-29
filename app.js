@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.30';
+const APP_VERSION = '1.31';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -178,6 +178,13 @@ const voiceSettings = { mode: 'full', voiceURI: '', pitch: 0.9, rate: 1.0 };
 let voicesLoaded = false;
 
 const $ = id => document.getElementById(id);
+
+// 搜索框一键清除按钮：有内容时才显示叉号
+function syncSearchClearState(inputId) {
+  const input = $(inputId);
+  const wrap = input?.closest('.search-with-clear');
+  if (wrap && input) wrap.classList.toggle('has-value', Boolean(input.value.trim()));
+}
 const makeId = () => (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 const nowIso = () => new Date().toISOString();
 const dateLabel = value => new Date(value).toLocaleString('zh-CN', { year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit' });
@@ -829,7 +836,13 @@ function navigate(page, options = {}) {
   document.querySelectorAll('.page').forEach(el => el.classList.toggle('active', el.id === `page-${page}`));
   document.querySelectorAll('.nav-item').forEach(el => el.classList.toggle('active', el.dataset.page === page));
   if (page === 'home') renderHome();
-  if (page === 'exercises') renderExercises();
+  if (page === 'exercises') {
+    // 切走再切回时清空搜索与分类筛选，避免上次条件把动作藏起来
+    $('exerciseSearch').value = '';
+    $('muscleFilter').value = '全部';
+    syncSearchClearState('exerciseSearch');
+    renderExercises();
+  }
   if (page === 'plans') renderPlans();
   if (page === 'history') renderHistory();
   if (page === 'data') {
@@ -1100,6 +1113,7 @@ async function saveCheckin() {
 
 // 动作库与编辑
 async function renderExercises() {
+  syncSearchClearState('exerciseSearch');
   await populateCategorySelects();
   const all = await getAll('exercises');
   const query = $('exerciseSearch').value.trim().toLowerCase();
@@ -1421,7 +1435,7 @@ async function showExerciseDetail(id, tab = 'info', chartMetric = 'primary') {
         </div>
         ${svgChart}
       </div>
-      <div class="detail-export-row"><button type="button" class="small-btn blue" data-export-exercise-history="1">导出并分享该动作 CSV</button></div>
+      <div class="detail-export-row"><button type="button" class="small-btn blue" data-export-exercise-history="1">导出并分享该历史数据</button></div>
       <div class="detail-line"><b>历史完成明细（共 ${records.length} 次）</b><br>${
         recentFirst.length
           ? recentFirst.slice(0, 12).map(r => {
@@ -1484,12 +1498,80 @@ function buildSvgChart(points) {
 }
 
 // 课程管理（含自定义动作加入课程 & 排序）
+// 按课程配置估算计划用时：起势 + 动作时间/节拍次数 + 组间休息
+function estimatePlanItemSeconds(item, exercise) {
+  if (!exercise) return 0;
+  const sets = clampInt(item.sets, 1, 20, 3);
+  const target = clampInt(item.target, 1, 999, 12);
+  const rest = clampInt(item.restSeconds, 0, 600, 45);
+  const prep = clampInt(exercise.prepSeconds, 0, 30, exercise.pureVideo ? 10 : 5);
+  let workSeconds = 0;
+  if (exercise.pureVideo && exercise.videoStats?.durationSeconds) {
+    workSeconds = sets * clampInt(exercise.videoStats.durationSeconds, 1, 7200, 300);
+  } else if (exercise.type === 'time') {
+    workSeconds = sets * target;
+  } else {
+    const phases = Array.isArray(exercise.tempoPhases) ? exercise.tempoPhases : [];
+    const perRep = phases.length
+      ? phases.reduce((sum, p) => sum + clampInt(p.seconds, 1, 120, 3), 0)
+      : 3;
+    const repsPerSet = target * (exercise.leftRight ? 2 : 1);
+    workSeconds = sets * repsPerSet * perRep;
+  }
+  return prep + workSeconds + Math.max(0, sets - 1) * rest;
+}
+
+function estimatePlanMinutes(items, exerciseMap) {
+  const seconds = (items || []).reduce((sum, item) => sum + estimatePlanItemSeconds(item, exerciseMap.get(item.exerciseId)), 0);
+  return seconds > 0 ? Math.max(1, Math.round(seconds / 60)) : 0;
+}
+
+async function showPlanDetail(id) {
+  const plan = (await getAll('plans')).find(p => p.id === id);
+  if (!plan) return;
+  const exercises = await getAll('exercises');
+  const map = new Map(exercises.map(e => [e.id, e]));
+  const items = plan.items || [];
+  const minutes = estimatePlanMinutes(items, map);
+  $('planDetailTitle').textContent = plan.name;
+  const rows = items.length
+    ? items.map((item, idx) => {
+        const ex = map.get(item.exerciseId);
+        const name = ex ? ex.name : '已删除动作';
+        const secs = estimatePlanItemSeconds(item, ex);
+        const detail = `${item.sets} 组 × ${item.target} ${ex?.type === 'time' ? '秒' : '次'} · 组间休息 ${item.restSeconds} 秒 · 约 ${Math.max(1, Math.round(secs / 60))} 分钟`;
+        return `<div class="plan-detail-row"><b>${idx + 1}. ${escapeHtml(name)}</b><small>${escapeHtml(detail)}</small></div>`;
+      }).join('')
+    : '<div class="empty-state">这个课程还没有添加动作。</div>';
+  $('planDetailContent').innerHTML = `
+    <div class="detail-line"><b>预计计划用时：</b>约 ${minutes} 分钟（含起势准备与组间休息，按当前节拍估算）</div>
+    <div class="detail-line"><b>课程组成（共 ${items.length} 项）</b></div>
+    ${rows}
+  `;
+  openDialog('planDetailDialog');
+}
+
 async function renderPlans() {
   const plans = (await getAll('plans')).sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
   const exercises = await getAll('exercises');
   const map = new Map(exercises.map(e => [e.id, e]));
   $('planList').innerHTML = plans.length
-    ? plans.map(p => `<article class="item-card"><div class="item-top"><div><h3>${escapeHtml(p.name)}</h3><p>${(p.items || []).map(i => escapeHtml(map.get(i.exerciseId)?.name || '已删除动作')).join('、')}</p></div><span class="tag">${(p.items || []).length}个动作</span></div><div class="card-actions"><button class="small-btn blue" data-start-plan="${escapeHtml(p.id)}">开始训练</button><button class="small-btn" data-edit-plan="${escapeHtml(p.id)}">编辑</button><button class="small-btn" data-delete-plan="${escapeHtml(p.id)}">删除</button></div></article>`).join('')
+    ? plans.map(p => {
+        const minutes = estimatePlanMinutes(p.items || [], map);
+        const names = (p.items || []).map(i => escapeHtml(map.get(i.exerciseId)?.name || '已删除动作')).join('、');
+        return `<article class="item-card">
+          <div class="item-top">
+            <div><h3>${escapeHtml(p.name)}</h3><p>预计用时：约 ${minutes} 分钟<br>${names || '暂无动作'}</p></div>
+            <span class="tag">${(p.items || []).length}个动作</span>
+          </div>
+          <div class="card-actions">
+            <button class="small-btn blue" data-start-plan="${escapeHtml(p.id)}">开始训练</button>
+            <button class="small-btn" data-view-plan="${escapeHtml(p.id)}">查看课程</button>
+            <button class="small-btn" data-edit-plan="${escapeHtml(p.id)}">编辑</button>
+            <button class="small-btn" data-delete-plan="${escapeHtml(p.id)}">删除</button>
+          </div>
+        </article>`;
+      }).join('')
     : '<div class="list-card empty-state">还没有训练课程。点击右上角新建第一套课程。</div>';
 }
 
@@ -1516,6 +1598,7 @@ async function openPlanEditor(plan = null) {
 }
 
 async function renderPlanEditorLists() {
+  syncSearchClearState('planExerciseSearch');
   const exercises = sortExercisesForDisplay(await getAll('exercises'));
   const byId = new Map(exercises.map(e => [e.id, e]));
   const query = $('planExerciseSearch').value.trim().toLowerCase();
@@ -2258,7 +2341,7 @@ function renderRunner() {
         : runner.phase === 'rest'
           ? `<div class="runner-controls"><button class="alt" id="skipRestBtn">跳过休息</button><button class="main" id="pauseRestBtn">暂停计时</button></div>`
           : runner.phase === 'done'
-            ? `<div class="runner-controls"><button class="main" id="finishSessionBtn">保存并结束</button></div>`
+            ? `<div class="runner-controls"><button class="alt" id="finishSessionBtn">保存并结束</button><button class="main" id="finishAndMoodBtn">完成保存并记录状态</button></div>`
             : ''
     }
   `;
@@ -2319,7 +2402,8 @@ function renderRunner() {
       }
     };
   } else if (runner.phase === 'done') {
-    $('finishSessionBtn').onclick = finishSession;
+    $('finishSessionBtn').onclick = () => finishSession(false);
+    $('finishAndMoodBtn').onclick = () => finishSession(true);
   }
 
   // 暂停态：加遮罩提示，避免误以为卡住
@@ -2525,7 +2609,7 @@ function stopRunnerTimer() {
   }
 }
 
-async function finishSession() {
+async function finishSession(openMood = false) {
   if (!runner) return;
   stopRunnerTimer();
   clearRunnerSnapshot();
@@ -2538,9 +2622,14 @@ async function finishSession() {
   await put('sessions', runner.session);
   runner = null;
   closeDialog('runnerDialog');
-  showToast('训练记录已保存');
   await renderHome();
   if (currentPage === 'history') await renderHistory();
+  if (openMood) {
+    await openMoodDialog();
+    showToast('训练已保存，记录一下状态吧');
+  } else {
+    showToast('训练记录已保存');
+  }
 }
 
 function closeRunner() {
@@ -2936,6 +3025,12 @@ function bindEvents() {
   $('addExerciseBtn').addEventListener('click', () => openExerciseEditor());
   $('exerciseForm').addEventListener('submit', saveExercise);
   $('exerciseSearch').addEventListener('input', renderExercises);
+  $('clearExerciseSearchBtn').addEventListener('click', () => {
+    $('exerciseSearch').value = '';
+    syncSearchClearState('exerciseSearch');
+    renderExercises();
+    $('exerciseSearch').focus();
+  });
   $('muscleFilter').addEventListener('change', renderExercises);
 
   $('addCustomCategoryBtn').addEventListener('click', async () => {
@@ -3030,8 +3125,16 @@ function bindEvents() {
   let planSearchTimer = null;
   $('planExerciseSearch').addEventListener('input', () => {
     syncDraftItemsFromDom();
+    syncSearchClearState('planExerciseSearch');
     clearTimeout(planSearchTimer);
     planSearchTimer = setTimeout(() => renderPlanEditorLists(), 180);
+  });
+  $('clearPlanExerciseSearchBtn').addEventListener('click', () => {
+    syncDraftItemsFromDom();
+    $('planExerciseSearch').value = '';
+    syncSearchClearState('planExerciseSearch');
+    renderPlanEditorLists();
+    $('planExerciseSearch').focus();
   });
 
   // 身高体重
@@ -3256,6 +3359,7 @@ function bindEvents() {
         showToast('动作已删除');
       }
     }
+    if (target.dataset.viewPlan) showPlanDetail(target.dataset.viewPlan);
     if (target.dataset.editPlan) {
       const p = (await getAll('plans')).find(x => x.id === target.dataset.editPlan);
       if (p) openPlanEditor(p);
