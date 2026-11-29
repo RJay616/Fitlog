@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.34';
+const APP_VERSION = '1.35';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -284,13 +284,18 @@ async function getMoodNotes() {
   return list.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
 }
 
+// 训练完成后记心情时，关联刚保存的那次训练（首页训练记录据此展示心情）
+let pendingMoodSessionId = null;
+
 async function saveMoodNoteFromDialog() {
   const input = $('moodText');
   const content = (input?.value || '').trim();
   if (!content) { showToast('写点内容再保存吧'); return; }
-  await put('moodNotes', { id: makeId(), content, createdAt: nowIso() });
+  await put('moodNotes', { id: makeId(), content, createdAt: nowIso(), sessionId: pendingMoodSessionId || null });
+  pendingMoodSessionId = null;
   input.value = '';
   closeDialog('moodDialog');
+  if (currentPage === 'home') await renderHome();
   showToast('已保存，返回主界面');
 }
 
@@ -303,7 +308,8 @@ async function renderMoodHistory() {
     : '<div class="list-card empty-state">还没有心情记录。</div>';
 }
 
-async function openMoodDialog() {
+async function openMoodDialog(sessionId = null) {
+  pendingMoodSessionId = sessionId;
   const toggle = $('moodExportToggle');
   if (toggle) toggle.checked = moodExportIncluded();
   openDialog('moodDialog');
@@ -973,7 +979,8 @@ async function renderHome() {
     return;
   }
   recent.className = 'stack-list';
-  recent.innerHTML = sessions.slice(0, 3).map(sessionCardHtml).join('');
+  const moodMap = await buildSessionMoodMap();
+  recent.innerHTML = sessions.slice(0, 3).map(s => sessionCardHtml(s, moodMap)).join('');
 }
 
 /* ===== 身高体重卡片 / 体重曲线 ===== */
@@ -1060,8 +1067,20 @@ async function openBodyDetailDialog() {
 
 const fmtPlainNum = value => value == null || value === '' ? '—' : String(Number(value));
 
-function sessionCardHtml(s) {
+// 关联到训练记录的心情：按 sessionId 取最早一条（一次训练只记一次）
+async function buildSessionMoodMap() {
+  const notes = await getAll('moodNotes');
+  const map = new Map();
+  [...notes].sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt)).forEach(n => {
+    if (n.sessionId && !map.has(n.sessionId)) map.set(n.sessionId, n.content);
+  });
+  return map;
+}
+
+function sessionCardHtml(s, moodMap = null) {
   const actions = `<div class="card-actions"><button class="small-btn" data-session-detail="${escapeHtml(s.id)}">查看详情</button><button class="small-btn danger-text" data-session-delete="${escapeHtml(s.id)}">删除记录</button></div>`;
+  const mood = moodMap?.get(s.id);
+  const moodHtml = mood ? `<div class="session-mood">心情记录：${escapeHtml(mood)}</div>` : '';
   if (s.kind === 'checkin') {
     const c = s.checkin || {};
     const mins = fmtPlainNum(c.minutes ?? Math.round((s.durationSeconds || 0) / 60));
@@ -1071,10 +1090,10 @@ function sessionCardHtml(s) {
     const detail = s.checkinType === 'run'
       ? `身高 ${fmtBodyNum(c.height)}cm · 体重 ${fmtBodyNum(c.weight)}kg`
       : escapeHtml(c.note || '自定义运动打卡');
-    return `<article class="item-card"><div class="session-date">${escapeHtml(dateLabel(s.startedAt))} <span class="tag">打卡</span></div><div class="session-title">${escapeHtml(s.planName || '运动打卡')}</div><div class="session-meta">${meta}</div><div class="session-exercises">${detail}</div>${actions}</article>`;
+    return `<article class="item-card"><div class="session-date">${escapeHtml(dateLabel(s.startedAt))} <span class="tag">打卡</span></div><div class="session-title">${escapeHtml(s.planName || '运动打卡')}</div><div class="session-meta">${meta}</div><div class="session-exercises">${detail}</div>${moodHtml}${actions}</article>`;
   }
   const names = (s.exercises || []).map(e => e.name).join('、');
-  return `<article class="item-card"><div class="session-date">${escapeHtml(dateLabel(s.startedAt))}</div><div class="session-title">${escapeHtml(s.planName || '自由训练')}</div><div class="session-meta">${Math.round((s.durationSeconds || 0) / 60)} 分钟 · ${(s.exercises || []).length} 个动作</div><div class="session-exercises">${escapeHtml(names || '无动作明细')}</div>${actions}</article>`;
+  return `<article class="item-card"><div class="session-date">${escapeHtml(dateLabel(s.startedAt))}</div><div class="session-title">${escapeHtml(s.planName || '自由训练')}</div><div class="session-meta">${Math.round((s.durationSeconds || 0) / 60)} 分钟 · ${(s.exercises || []).length} 个动作</div><div class="session-exercises">${escapeHtml(names || '无动作明细')}</div>${moodHtml}${actions}</article>`;
 }
 
 /* ===== 运动打卡 ===== */
@@ -1167,6 +1186,7 @@ async function renderExercises() {
             <button class="small-btn blue" data-exercise-detail="${escapeHtml(e.id)}">详情与历史</button>
             <button class="small-btn" data-edit-exercise="${escapeHtml(e.id)}">编辑</button>
             <button class="small-btn" data-delete-exercise="${escapeHtml(e.id)}">删除</button>
+            <button class="small-btn blue" data-single-train="${escapeHtml(e.id)}">单动作训练</button>
           </div>
         </article>`;
       }).join('')
@@ -1785,6 +1805,8 @@ function runnerSnapshotData() {
     pendingAdvance: runner.pendingAdvance,
     paused: true,
     session: runner.session,
+    // 保存动作项参数：单动作训练没有对应课程，恢复时直接据此重建
+    items: (runner.items || []).map(i => ({ exerciseId: i.exerciseId, sets: i.sets, target: i.target, restSeconds: i.restSeconds })),
     pausedAt: nowIso()
   };
 }
@@ -1902,11 +1924,17 @@ function resumeRunner() {
 
 // 从快照恢复训练状态（重新载入动作数据）
 async function restoreRunnerFromSnapshot(snap) {
-  const plan = (await getAll('plans')).find(p => p.id === snap.planId);
-  if (!plan) { clearRunnerSnapshot(); return false; }
   const all = await getAll('exercises');
   const map = new Map(all.map(e => [e.id, e]));
-  const items = plan.items.map(i => ({ ...i, exercise: map.get(i.exerciseId) })).filter(i => i.exercise);
+  let items = [];
+  // 优先用快照里的动作项参数（兼容单动作训练；课程训练同样够用）
+  if (Array.isArray(snap.items) && snap.items.length) {
+    items = snap.items.map(i => ({ ...i, exercise: map.get(i.exerciseId) })).filter(i => i.exercise);
+  } else {
+    const plan = (await getAll('plans')).find(p => p.id === snap.planId);
+    if (!plan) { clearRunnerSnapshot(); return false; }
+    items = (plan.items || []).map(i => ({ ...i, exercise: map.get(i.exerciseId) })).filter(i => i.exercise);
+  }
   if (!items.length) { clearRunnerSnapshot(); return false; }
   runner = {
     planId: snap.planId,
@@ -1958,19 +1986,24 @@ async function startPlan(id) {
     return;
   }
 
+  await launchRunner(plan.id, plan.name, items);
+}
+
+// 公共：用给定动作项启动训练执行器（课程训练与单动作训练共用）
+async function launchRunner(planId, planName, items) {
   const firstEx = items[0].exercise;
   const firstPure = Boolean(firstEx.pureVideo);
   const prepSec = clampInt(firstEx.prepSeconds, 0, 30, firstPure ? 10 : 5);
   runner = {
-    planId: plan.id,
-    planName: plan.name,
+    planId,
+    planName,
     items,
     index: 0,
     setIndex: 1,
     session: {
       id: makeId(),
-      planId: plan.id,
-      planName: plan.name,
+      planId,
+      planName,
       startedAt: nowIso(),
       endedAt: null,
       durationSeconds: 0,
@@ -1986,9 +2019,41 @@ async function startPlan(id) {
   };
 
   await requestWakeLock();
-  $('runnerPlanName').textContent = plan.name;
+  $('runnerPlanName').textContent = planName;
   setupRunnerPhase(true);
   openDialog('runnerDialog');
+}
+
+// 单动作训练：打开设置弹窗
+let singleTrainExerciseId = null;
+async function openSingleTrainDialog(id) {
+  const ex = (await getAll('exercises')).find(x => x.id === id);
+  if (!ex) { showToast('动作不存在'); return; }
+  singleTrainExerciseId = id;
+  const isTime = ex.type === 'time';
+  $('singleTrainTitle').textContent = `${ex.name} · 单动作训练`;
+  $('singleTrainHint').textContent = isTime
+    ? '这是计时型动作，按下方秒数完成每组。'
+    : '只训练这一个动作，设置好后点「开始训练」。';
+  const targetLabel = $('singleTargetLabel');
+  if (targetLabel) targetLabel.textContent = isTime ? '每组秒数' : '每组次数';
+  $('singleSets').value = 1;
+  $('singleTarget').value = 12;
+  $('singleRest').value = 40;
+  openDialog('singleTrainDialog');
+}
+
+// 单动作训练：按设置启动训练
+async function startSingleTraining() {
+  if (!singleTrainExerciseId) return;
+  const ex = (await getAll('exercises')).find(x => x.id === singleTrainExerciseId);
+  if (!ex) { showToast('动作不存在'); return; }
+  const sets = clampInt($('singleSets').value, 1, 99, 1);
+  const target = clampInt($('singleTarget').value, 1, 9999, 12);
+  const restSeconds = clampInt($('singleRest').value, 0, 600, 40);
+  const items = [{ exerciseId: ex.id, sets, target, restSeconds, exercise: ex }];
+  closeDialog('singleTrainDialog');
+  await launchRunner(`single:${ex.id}`, `${ex.name}（单动作）`, items);
 }
 
 function currentRunnerItem() {
@@ -2740,13 +2805,14 @@ async function finishSession(openMood = false) {
   const ended = Date.now();
   runner.session.endedAt = new Date(ended).toISOString();
   runner.session.durationSeconds = Math.max(0, Math.round((ended - new Date(runner.session.startedAt).getTime()) / 1000));
+  const finishedSessionId = runner.session.id;
   await put('sessions', runner.session);
   runner = null;
   closeDialog('runnerDialog');
   await renderHome();
   if (currentPage === 'history') await renderHistory();
   if (openMood) {
-    await openMoodDialog();
+    await openMoodDialog(finishedSessionId);
     showToast('训练已保存，记录一下状态吧');
   } else {
     showToast('训练记录已保存');
@@ -2787,7 +2853,8 @@ async function renderHistory() {
   const sessions = (await getAll('sessions')).sort((a, b) => new Date(b.startedAt) - new Date(a.startedAt));
   $('historyTotal').textContent = sessions.length;
   $('historyMinutes').textContent = Math.round(sessions.reduce((sum, s) => sum + (s.durationSeconds || 0), 0) / 60);
-  $('historyList').innerHTML = sessions.length ? sessions.map(sessionCardHtml).join('') : '<div class="list-card empty-state">还没有训练记录。</div>';
+  const moodMap = await buildSessionMoodMap();
+  $('historyList').innerHTML = sessions.length ? sessions.map(s => sessionCardHtml(s, moodMap)).join('') : '<div class="list-card empty-state">还没有训练记录。</div>';
 }
 
 async function showSessionDetail(id) {
@@ -3245,6 +3312,7 @@ function bindEvents() {
   // 课程事件
   $('addPlanBtn').addEventListener('click', () => openPlanEditor());
   $('planForm').addEventListener('submit', savePlan);
+  $('startSingleTrainBtn').addEventListener('click', startSingleTraining);
   $('previewPlanBtn').addEventListener('click', previewPlanDraft);
   $('previewBackToEditBtn').addEventListener('click', () => closeDialog('planPreviewDialog'));
   $('previewSavePlanBtn').addEventListener('click', savePlan);
@@ -3472,6 +3540,7 @@ function bindEvents() {
     const target = event.target.closest('button');
     if (!target) return;
     if (target.dataset.exerciseDetail) showExerciseDetail(target.dataset.exerciseDetail, 'info', 'primary');
+    if (target.dataset.singleTrain) { openSingleTrainDialog(target.dataset.singleTrain); return; }
     if (target.dataset.editExercise) {
       const e = (await getAll('exercises')).find(x => x.id === target.dataset.editExercise);
       if (e) openExerciseEditor(e);
