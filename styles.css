@@ -322,6 +322,16 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
 .reminder-alert-dialog .ra-time{font-size:14px;color:var(--muted);margin-bottom:22px}
 .reminder-alert-dialog .primary-btn{width:100%;font-size:16px;padding:14px}
 
+/* 续练浮窗 */
+.resume-float{position:fixed;right:14px;bottom:calc(16px + env(safe-area-inset-bottom));z-index:1050;display:flex;align-items:center;gap:10px;max-width:min(92vw,420px);background:#fff;border:1px solid #cfe0f5;border-radius:14px;padding:10px 12px;box-shadow:0 10px 34px #0f172a40}
+.resume-float.hidden{display:none!important}
+.resume-float .rf-info{flex:1;min-width:0;line-height:1.4}
+.resume-float .rf-info b{display:block;font-size:13px;color:var(--navy);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.resume-float .rf-info small{display:block;font-size:11px;color:var(--muted)}
+.resume-float .rf-btn{border:0;border-radius:10px;padding:9px 13px;font-size:12px;font-weight:750;flex:0 0 auto}
+.resume-float .rf-btn.go{background:var(--blue);color:#fff}
+.resume-float .rf-btn.close{background:#eef2f7;color:#5b6b7f;font-size:16px;line-height:1;padding:7px 11px}
+
 /* 缓存分级清理 */
 .cache-row{display:flex!important;align-items:flex-start;gap:9px;padding:9px 0;border-bottom:1px solid var(--line);font-weight:500!important;color:var(--ink)!important}
 .cache-row:last-of-type{border-bottom:0}

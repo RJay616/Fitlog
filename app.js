@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.32';
+const APP_VERSION = '1.33';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -133,8 +133,10 @@ let toastTimer;
 let deferredInstallPrompt = null;
 let runner = null;
 let timerHandle = null;
-// 训练进度快照（退出/刷新后回来可恢复）
+// 训练进度快照（同一会话内可恢复）
 const RUNNER_SNAPSHOT_KEY = 'fitlog-runner-snapshot';
+// 会话标记：进程被杀后 sessionStorage 清空，用于判断是「重新打开」还是「同会话刷新」
+const SESSION_FLAG_KEY = 'fitlog-session-active';
 
 // 课程编辑器临时状态
 let draftPlanItems = []; // [{ exerciseId, sets, target, restSeconds }]
@@ -1783,6 +1785,35 @@ function loadRunnerSnapshot() {
   } catch (_) { return null; }
 }
 
+// 续练浮窗：有未完成训练且已退出训练界面时显示
+function showResumeFloat() {
+  const el = $('resumeFloat');
+  if (!el) return;
+  const snap = loadRunnerSnapshot();
+  if (!snap) { el.classList.add('hidden'); return; }
+  $('resumeFloatTitle').textContent = snap.planName || '未命名课程';
+  const pausedAt = snap.pausedAt ? new Date(snap.pausedAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) : '';
+  $('resumeFloatSub').textContent = pausedAt ? `暂停于 ${pausedAt} · 点击继续` : '点击回到刚才暂停的进度';
+  el.classList.remove('hidden');
+}
+function hideResumeFloat() {
+  const el = $('resumeFloat');
+  if (el) el.classList.add('hidden');
+}
+
+// 从快照恢复训练（浮窗与弹窗共用）
+async function resumeTrainingFromSnapshot() {
+  const snap = loadRunnerSnapshot();
+  if (!snap) { showToast('没有可继续的训练'); return; }
+  if (await restoreRunnerFromSnapshot(snap)) {
+    $('runnerPlanName').textContent = runner.planName;
+    openDialog('runnerDialog');
+    renderRunner();
+    hideResumeFloat();
+    showToast('已恢复上次训练，点底部 ▶ 继续');
+  }
+}
+
 // 暂停当前训练：停止计时器、视频、语音，并保存快照
 function pauseRunner() {
   if (!runner || runner.phase === 'done') return;
@@ -1801,6 +1832,7 @@ function resumeRunner() {
   if (!runner) return;
   runner.paused = false;
   clearRunnerSnapshot();
+  hideResumeFloat();
   const exercise = currentRunnerItem()?.exercise;
   if (runner.phase === 'work' && exercise) {
     const hasTempo = Array.isArray(exercise.tempoPhases) && exercise.tempoPhases.length > 0;
@@ -1814,6 +1846,11 @@ function resumeRunner() {
   const video = $('runnerVideo');
   if (runner.phase === 'video' && video && typeof video.play === 'function') video.play().catch(() => {});
   renderRunner();
+  // 恢复路径不经过 setupRunnerPhase，这里补绑定视频播完自动进入下一动作
+  if (runner.phase === 'video') {
+    const freshVideo = $('runnerVideo');
+    if (freshVideo) freshVideo.onended = () => { if (runner && runner.phase === 'video') advanceRunner(); };
+  }
 }
 
 // 从快照恢复训练状态（重新载入动作数据）
@@ -1850,9 +1887,22 @@ async function restoreRunnerFromSnapshot(snap) {
 
 // 训练执行器（5秒起势准备 + 多阶段呼吸节拍引导 + 语音播报）
 async function startPlan(id) {
+  // 同一会话内：若该课程有未完成的快照，直接续练，不重新开始
+  const snap = loadRunnerSnapshot();
+  if (snap && snap.planId === id) {
+    if (await restoreRunnerFromSnapshot(snap)) {
+      $('runnerPlanName').textContent = runner.planName;
+      openDialog('runnerDialog');
+      renderRunner();
+      hideResumeFloat();
+      showToast('已回到上次暂停的进度，点 ▶ 继续');
+      return;
+    }
+  }
+  clearRunnerSnapshot();
+  hideResumeFloat();
   const plan = (await getAll('plans')).find(p => p.id === id);
   if (!plan) return;
-  clearRunnerSnapshot();
   const all = await getAll('exercises');
   const map = new Map(all.map(e => [e.id, e]));
   const items = plan.items.map(i => ({ ...i, exercise: map.get(i.exerciseId) })).filter(i => i.exercise);
@@ -2634,6 +2684,7 @@ async function finishSession(openMood = false) {
   if (!runner) return;
   stopRunnerTimer();
   clearRunnerSnapshot();
+  hideResumeFloat();
   stopAllVideos();
   cancelSpeech();
   await releaseWakeLock();
@@ -2666,7 +2717,7 @@ function closeRunner() {
     closeDialog('runnerDialog');
     return;
   }
-  // 退出时保存进度快照，后续再打开会询问是否继续
+  // 退出时保存进度快照，并显示续练浮窗（同一会话内可随时继续）
   runner.paused = true;
   stopRunnerTimer();
   const video = $('runnerVideo');
@@ -2677,7 +2728,8 @@ function closeRunner() {
   releaseWakeLock();
   runner = null;
   closeDialog('runnerDialog');
-  showToast('训练已退出，下次打开可继续');
+  showResumeFloat();
+  showToast('训练已退出，点右下浮窗可继续');
 }
 
 // 历史与备份
@@ -3262,21 +3314,25 @@ function bindEvents() {
   // 执行器与数据备份事件（暂停/停止已移到训练界面底部倒计时两侧）
   $('runnerCloseBtn').addEventListener('click', closeRunner);
 
-  // 恢复训练弹窗
+  // 恢复训练：弹窗（兼容旧入口）与续练浮窗共用同一套恢复逻辑
   const resumeYes = $('resumeTrainingYes');
   const resumeNo = $('resumeTrainingNo');
   if (resumeYes) resumeYes.addEventListener('click', async () => {
     closeDialog('resumeTrainingDialog');
-    if (await restoreRunnerFromSnapshot(loadRunnerSnapshot())) {
-      $('runnerPlanName').textContent = runner.planName;
-      openDialog('runnerDialog');
-      renderRunner();
-      showToast('已恢复上次训练，点底部 ▶ 继续');
-    }
+    await resumeTrainingFromSnapshot();
   });
   if (resumeNo) resumeNo.addEventListener('click', () => {
     closeDialog('resumeTrainingDialog');
     clearRunnerSnapshot();
+    hideResumeFloat();
+    showToast('已放弃上次的训练进度');
+  });
+  const floatGo = $('resumeFloatGo');
+  if (floatGo) floatGo.addEventListener('click', resumeTrainingFromSnapshot);
+  const floatClose = $('resumeFloatClose');
+  if (floatClose) floatClose.addEventListener('click', () => {
+    clearRunnerSnapshot();
+    hideResumeFloat();
     showToast('已放弃上次的训练进度');
   });
 
@@ -3442,7 +3498,23 @@ async function init() {
     await migrateActionPackLatest();
     await populateCategorySelects();
     await renderHome();
-    restoreSavedPage();
+
+    // v1.33：判断是否"重新打开软件"。sessionStorage 在进程被杀后会清空，
+    // 因此在没有会话标记时一律回主页、清掉旧训练快照；同一会话内刷新才恢复上次页面。
+    let isNewOpen = false;
+    try {
+      isNewOpen = sessionStorage.getItem(SESSION_FLAG_KEY) !== '1';
+      sessionStorage.setItem(SESSION_FLAG_KEY, '1');
+    } catch (_) { isNewOpen = true; }
+    if (isNewOpen) {
+      clearRunnerSnapshot();
+      hideResumeFloat();
+      navigate('home', { persist: false, scroll: false });
+    } else {
+      restoreSavedPage();
+      // 同会话刷新：若仍有未完成训练，恢复续练浮窗
+      if (loadRunnerSnapshot()) showResumeFloat();
+    }
     $('storageStatus').textContent = '本地数据库已连接。';
 
     // 首次使用：记录起点（备份7天计时用）；首次打开只弹一次使用说明，不弹备份提示
@@ -3459,16 +3531,9 @@ async function init() {
       try { localStorage.setItem(HELP_SHOWN_KEY, '1'); } catch (_) {}
       openDialog('helpDialog');
     } else {
-      // 若存在未完成的训练快照，询问是否继续；否则检查是否需要备份提醒
-      const snap = loadRunnerSnapshot();
-      if (snap) {
-        const pausedAt = snap.pausedAt ? new Date(snap.pausedAt).toLocaleString('zh-CN', { hour: '2-digit', minute: '2-digit' }) : '';
-        const infoEl = $('resumeTrainingText');
-        if (infoEl) infoEl.textContent = `“${snap.planName || '上次课程'}”尚未完成${pausedAt ? `（暂停于 ${pausedAt}）` : ''}，是否继续？`;
-        openDialog('resumeTrainingDialog');
-      } else {
-        setTimeout(() => checkBackupReminder(), 600);
-      }
+      // v1.33：不再在启动时弹"继续训练"。同会话的未完成训练由浮窗承接；
+      // 重新打开软件已回主页并清掉旧快照，这里只需检查备份提醒。
+      setTimeout(() => checkBackupReminder(), 600);
     }
   } catch (error) {
     console.error(error);
