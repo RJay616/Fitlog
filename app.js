@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.43';
+const APP_VERSION = '1.44';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -1519,6 +1519,12 @@ function navigate(page, options = {}) {
   const { persist = true, scroll = true } = options;
   if (!document.getElementById(`page-${page}`)) page = 'home';
 
+  // v1.44：离开课表页时自动退出横屏布局，避免样式影响其他页面
+  if (page !== 'weekly' && typeof document !== 'undefined' &&
+      document.documentElement.classList.contains('weekly-landscape-mode')) {
+    try { exitWeeklyLandscape(); } catch (_) {}
+  }
+
   currentPage = page;
   document.querySelectorAll('.page').forEach(el => el.classList.toggle('active', el.id === `page-${page}`));
   document.querySelectorAll('.nav-item').forEach(el => el.classList.toggle('active', el.dataset.page === page));
@@ -2426,40 +2432,54 @@ async function renderWeeklyTable() {
   preloadWeeklyShare(); // 课表渲染后后台预生成，点导出时零 await
 }
 
-// 横屏查看（v1.39）：只把课表区域全屏，不动整个页面；再点一次或 Esc 退出
+// 横屏查看（v1.44）：安卓继续用全屏 + 方向锁；iOS 不允许网页主动旋转屏幕，
+// 改为点击后立即切换成横屏专用布局并提示用户手动旋转，避免「点了没反应」。
 let weeklyLandscapeOn = false;
+function isIOSDevice() {
+  const ua = navigator.userAgent || '';
+  return /iP(hone|od|ad)/i.test(ua) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+function setWeeklyLandscapeClass(on) {
+  document.documentElement.classList.toggle('weekly-landscape-mode', !!on);
+}
 async function toggleWeeklyLandscape() {
-  try {
-    if (!weeklyLandscapeOn) {
-      const el = $('weeklyFullscreenArea') || $('weeklyTableWrap');
-      if (!el) { showToast('课表尚未加载'); return; }
+  if (weeklyLandscapeOn) { await exitWeeklyLandscape(); return; }
+  const el = $('weeklyFullscreenArea') || $('weeklyTableWrap');
+  if (!el) { showToast('课表尚未加载'); return; }
+
+  const ios = isIOSDevice();
+  if (!ios) {
+    try {
       if (el.requestFullscreen) await el.requestFullscreen();
       else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
       try { if (screen.orientation && screen.orientation.lock) await screen.orientation.lock('landscape'); } catch (_) {}
-      weeklyLandscapeOn = true;
-      const btn = $('weeklyLandscapeBtn');
-      if (btn) btn.textContent = '退出横屏';
-      showToast('已全屏课表区域；若未自动横屏，请手动旋转手机');
-    } else {
-      await exitWeeklyLandscape();
-    }
-  } catch (e) {
-    showToast('无法进入全屏，请改用手机横屏后查看');
+    } catch (_) { /* 全屏失败也继续用布局压缩方案，保证按钮有反馈 */ }
   }
+
+  weeklyLandscapeOn = true;
+  setWeeklyLandscapeClass(true);
+  const btn = $('weeklyLandscapeBtn');
+  if (btn) btn.textContent = '退出横屏';
+  showToast(ios
+    ? (window.innerWidth > window.innerHeight ? '已切换横屏布局' : '已切换横屏布局，请把手机横过来')
+    : '已进入横屏查看；再点一次或按 Esc 退出');
 }
 
 async function exitWeeklyLandscape() {
   weeklyLandscapeOn = false;
+  setWeeklyLandscapeClass(false);
   const btn = $('weeklyLandscapeBtn');
   if (btn) btn.textContent = '横屏查看';
   try { if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock(); } catch (_) {}
   try { if (document.fullscreenElement && document.exitFullscreen) await document.exitFullscreen(); } catch (_) {}
 }
 
-// 用户按 Esc 退出全屏时同步按钮状态
+// 用户按 Esc 退出全屏时同步按钮状态（iOS 不触发 fullscreenchange，需排除）
 document.addEventListener('fullscreenchange', () => {
-  if (!document.fullscreenElement && weeklyLandscapeOn) {
+  if (!document.fullscreenElement && weeklyLandscapeOn && !isIOSDevice()) {
     weeklyLandscapeOn = false;
+    setWeeklyLandscapeClass(false);
     const btn = $('weeklyLandscapeBtn');
     if (btn) btn.textContent = '横屏查看';
   }

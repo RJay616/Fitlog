@@ -406,6 +406,28 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
 #weeklyFullscreenArea:fullscreen .weekly-cell{height:auto;min-height:72px}
 #weeklyFullscreenArea:fullscreen .weekly-table-wrap{overflow-x:visible;border:0;padding:0}
 
+/* v1.44：iOS 横屏布局模式。iPhone 不允许网页强制旋转屏幕，点「横屏查看」后立即
+   压缩课表布局并提示旋转；手机横过来后（页面本身会跟随系统旋转）即可看全 7 天。 */
+.weekly-landscape-mode main{max-width:none;padding:6px 8px calc(70px + env(safe-area-inset-bottom))}
+.weekly-landscape-mode #page-weekly>.page-heading,
+.weekly-landscape-mode #page-weekly>.weekly-toolbar,
+.weekly-landscape-mode #page-weekly>.info-card,
+.weekly-landscape-mode #page-weekly>.dialog-actions{display:none}
+.weekly-landscape-mode .bottom-nav{display:none}
+.weekly-landscape-mode .weekly-label-bar{margin:2px 0 6px}
+.weekly-landscape-mode .weekly-table{min-width:0;width:100%;font-size:10px}
+.weekly-landscape-mode .weekly-table th,
+.weekly-landscape-mode .weekly-table td{padding:3px 2px}
+.weekly-landscape-mode .weekly-table-transpose .weekly-row-head{width:42px;min-width:42px;max-width:42px;font-size:9px}
+.weekly-landscape-mode .weekly-date-head{min-width:62px;font-size:9px}
+.weekly-landscape-mode .weekly-date-head small{font-size:9px}
+.weekly-landscape-mode .weekly-cell{height:auto;min-height:48px}
+.weekly-landscape-mode .weekly-cell-text{font-size:10px}
+.weekly-landscape-mode .weekly-plan-link{font-size:10px;padding:2px 4px}
+.weekly-landscape-mode .weekly-empty-cell{font-size:10px;padding:4px 2px}
+.weekly-landscape-mode .weekly-muscle-tag{font-size:9px;padding:1px 3px}
+.weekly-landscape-mode .weekly-table-wrap{overflow-x:auto;padding:4px}
+
 @media(min-width:650px){
   main{padding-top:25px}
   .hero-card{padding:18px}
