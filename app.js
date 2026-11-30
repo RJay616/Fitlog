@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.43-test3';
+const APP_VERSION = '1.43-test4';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -667,45 +667,30 @@ async function buildWeeklyCsvState(weekStart = null) {
   return csvSerialize(rows, true);
 }
 
-async function downloadWeeklyTemplate() {
+function downloadWeeklyTemplate() {
   const text = buildWeeklyTemplateCsv();
-  downloadFile(`fitlog-课表模板-${mondayOfDate()}.csv`, '\uFEFF' + text, 'text/csv;charset=utf-8');
-  const copied = await copyText(text);
-  showToast(copied ? '模板已下载并复制，正在调起系统分享…' : '模板已下载，可发给他人或在导入课表中使用');
-  shareText(text, 'FitLog 课表模板');
+  const filename = `fitlog-课表模板-${mondayOfDate()}.csv`;
+  const csvBlob = makeCsvBlob(text);
+  // 模板内容同步可得，零 await；下载延后到分享发出之后
+  shareText(text, 'FitLog 课表模板', [{ blob: csvBlob, name: filename }],
+    () => downloadFile(filename, csvBlob, 'text/csv;charset=utf-8'));
 }
 
 // weekStart 传值时只导出并分享该周（历史课表用）
-// 测试版：改用 CSV 文件优先分享（payload 只带 files，不带 text），探测 canShare 真值
-// 预加载当前查看周的课表 CSV（异步，进入课表页/切周时调用）
-async function preloadWeeklyShare() {
-  const text = await buildWeeklyCsvState();
-  const name = `fitlog-课表-${mondayOfDate()}.csv`;
-  csvShareCache.weekly = { text, name, file: makeCsvFile(name, text) };
-}
-
-// 同步分享当前周课表（零 await）
-function shareWeeklySync() {
-  const item = csvShareCache.weekly;
-  if (!item) { showToast('[测试3] 课表数据准备中，请稍后再点一次'); preloadWeeklyShare(); return; }
-  shareCsvAsFile({
-    file: item.file,
-    title: 'FitLog 课表（含动作详情与完成状态）',
-    fallbackText: item.text,
-    downloads: () => downloadFile(item.name, '\uFEFF' + item.text, 'text/csv;charset=utf-8')
-  });
-}
-
-async function exportWeeklyCsv(weekStart = null) {
-  // 主按钮：缓存已有则同步分享；指定周（历史）仍走异步预生成后分享
-  if (!weekStart && csvShareCache.weekly) { shareWeeklySync(); return; }
-  const text = await buildWeeklyCsvState(weekStart);
-  const name = `fitlog-课表-${weekStart || mondayOfDate()}.csv`;
-  shareCsvAsFile({
-    file: makeCsvFile(name, text),
-    title: 'FitLog 课表（含动作详情与完成状态）',
-    fallbackText: text,
-    downloads: () => downloadFile(name, '\uFEFF' + text, 'text/csv;charset=utf-8')
+// 测试4：当前周走预加载缓存，点击时零 await
+function exportWeeklyCsv(weekStart = null) {
+  if (!weekStart && csvShareCache.weekly) {
+    const item = csvShareCache.weekly;
+    shareText(item.text, 'FitLog 课表（含动作详情与完成状态）', [{ blob: item.blob, name: item.name }],
+      () => downloadFile(item.name, item.blob, 'text/csv;charset=utf-8'));
+    return;
+  }
+  // 历史周需异步取数（安卓仍可能受手势限制）
+  buildWeeklyCsvState(weekStart).then(text => {
+    const filename = `fitlog-课表-${weekStart || mondayOfDate()}.csv`;
+    const csvBlob = makeCsvBlob(text);
+    shareText(text, 'FitLog 课表（含动作详情与完成状态）', [{ blob: csvBlob, name: filename }],
+      () => downloadFile(filename, csvBlob, 'text/csv;charset=utf-8'));
   });
 }
 
@@ -2438,8 +2423,7 @@ async function renderWeeklyTable() {
   const label = $('weeklyWeekLabel');
   if (label) label.innerHTML = `当前查看：<b>${weekLabel(weekStart, schedule.currentWeekStart)}</b>`;
   wrap.innerHTML = `<table class="weekly-table weekly-table-transpose">${head}<tbody>${WEEK_SLOTS.map(slotRow).join('')}${muscleRow}</tbody></table>`;
-  // 测试3：课表渲染后后台预生成 CSV，供「导出并分享」点击时同步发出
-  preloadWeeklyShare();
+  preloadWeeklyShare(); // 测试4：课表渲染后后台预生成，点导出时零 await
 }
 
 // 横屏查看（v1.39）：只把课表区域全屏，不动整个页面；再点一次或 Esc 退出
@@ -4035,36 +4019,11 @@ function exportCheckinImages(sessions) {
   return out;
 }
 
-// ===== 测试3：预加载缓存，把 IndexedDB 异步读取提前到用户手势之前完成 =====
-// 用户点击时间范围时从缓存同步取出，整条调用链零 await，保证 navigator.share 在手势栈内
-const csvShareCache = { training: {}, weekly: null, weeklyAll: {} };
-
-async function preloadTrainingShare() {
-  const [sessions, body] = await Promise.all([getAll('sessions'), getCurrentBody()]);
-  const moods = moodExportIncluded() ? (await getMoodNotes()) : [];
-  for (const range of Object.keys(SHARE_RANGE_LABELS)) {
-    const cutoff = getRangeStart(range);
-    const scoped = cutoff ? sessions.filter(s => new Date(s.startedAt).getTime() >= cutoff) : sessions;
-    const scopedMoods = moods.filter(m => !cutoff || new Date(m.createdAt).getTime() >= cutoff);
-    const rows = buildTrainingCsvRows(scoped, body, scopedMoods);
-    const text = csvSerialize(rows);
-    const safeLabel = String(SHARE_RANGE_LABELS[range]).replace(/[\\/:*?"<>|]/g, '');
-    const csvName = `fitlog-training-${safeLabel}-${new Date().toISOString().slice(0, 10)}.csv`;
-    csvShareCache.training[range] = {
-      text,
-      csvName,
-      scoped,
-      empty: rows.length === 1,
-      file: makeCsvFile(csvName, text)
-    };
-  }
-}
-
-// 同步函数：从缓存取数据并立即分享，内部无 await
+// 同步分享：从预加载缓存取数据，零 await 直接调分享（测试4 核心路径）
 function exportShareDataSync(range = 'all') {
   const item = csvShareCache.training[range];
   if (!item) {
-    showToast('[测试3] 数据准备中，请稍后再点一次');
+    showToast('[测试4] 数据准备中，请稍后再点一次');
     preloadTrainingShare();
     return;
   }
@@ -4072,19 +4031,14 @@ function exportShareDataSync(range = 'all') {
     showToast(`${SHARE_RANGE_LABELS[range] || '全部'}没有训练记录，无需导出`);
     return;
   }
-  // 直接同步调用；shareCsvAsFile 的 navigator.share 在第一个 await 之前执行
-  shareCsvAsFile({
-    file: item.file,
-    title: 'FitLog 运动数据',
-    fallbackText: item.text,
-    downloads: () => {
-      downloadFile(item.csvName, '\uFEFF' + item.text, 'text/csv;charset=utf-8');
-      exportCheckinImages(item.scoped);
-    }
+  // 同步分享只带 CSV 单个附件（图片下载延后，避免拖累手势/canShare）
+  shareText(item.text, 'FitLog 运动数据', [{ blob: item.blob, name: item.name }], () => {
+    downloadFile(item.name, item.blob, 'text/csv;charset=utf-8');
+    exportCheckinImages(item.scoped);
   });
 }
 
-// 兼容旧调用点（保留异步版本，仅在没有预加载缓存时兜底）
+// 异步兜底：仅缓存未就绪时使用（安卓可能仍受手势限制）
 async function exportShareData(range = 'all') {
   if (csvShareCache.training[range]) { exportShareDataSync(range); return; }
   await preloadTrainingShare();
@@ -4132,116 +4086,102 @@ async function exportExerciseHistoryCsv(exerciseId) {
 
   const text = csvSerialize(rows);
   const safeName = String(exercise.name || '动作').replace(/[\\/:*?"<>|]/g, '').trim() || '动作';
-  downloadFile(`fitlog-${safeName}-动作数据-${new Date().toISOString().slice(0, 10)}.csv`, '\uFEFF' + text, 'text/csv;charset=utf-8');
-  const copied = await copyText(text);
-  showToast(copied ? '该动作数据已下载并复制，正在调起系统分享…' : '该动作数据已下载，复制受限请在分享面板中手动选择文本');
-  shareText(text, `FitLog ${safeName} 动作数据`);
+  const csvFilename = `fitlog-${safeName}-动作数据-${new Date().toISOString().slice(0, 10)}.csv`;
+  const csvBlob = makeCsvBlob(text);
+  // 下载延后到分享发出之后；此入口仍有 await 取数，安卓可能受手势限制
+  shareText(text, `FitLog ${safeName} 动作数据`, [{ blob: csvBlob, name: csvFilename }],
+    () => downloadFile(csvFilename, csvBlob, 'text/csv;charset=utf-8'));
 }
 
-// 调起系统分享面板，由用户选择任意 AI 助手；有附件时优先连附件一起分享
-// files 元素可为 Blob（默认图片名）或 { blob, name }（v1.39 支持 CSV 等自定义文件名）
-// v1.41：调用前用 canShare 精准判断一次、只调用一次 share（失败重试会因用户手势已消耗而必然失败）；
-//        任何失败都走「复制内容 + 提示手动发送」兜底，不再显示「系统分享不可用」死提示
-// ===== 测试版专用：CSV 文件优先分享（Gemini 方案 + 修正手势消耗问题）=====
-// 构造带 UTF-8 BOM 的 CSV File，避免中文在表格软件里乱码
-function makeCsvFile(filename, csvContent) {
-  const content = String(csvContent || '');
-  const bomContent = content.startsWith('\uFEFF') ? content : '\uFEFF' + content;
-  return new File([bomContent], filename, { type: 'text/csv;charset=utf-8' });
+// ===== 测试4：预加载缓存——把 IndexedDB 异步读取提前到用户点击之前完成 =====
+// 安卓要求 navigator.share 在用户手势的同步调用栈内执行，点击时不能再有 await
+const csvShareCache = { training: {}, weekly: null };
+
+function makeCsvBlob(text) {
+  return new Blob(['\uFEFF' + text], { type: 'text/csv;charset=utf-8' });
 }
 
-// 关键差异：payload 只带 files，不带 text，避免系统把整篇 CSV 当成文本消息处理
-// Web Share 必须在用户手势内只调一次，失败后不可重试（手势已消耗），只能复制兜底
-async function shareCsvAsFile({ file, title, fallbackText, extraBlobs = [], downloads = null }) {
-  const extraFiles = (extraBlobs || []).map((item, i) => {
-    const blob = item && item.blob ? item.blob : item;
-    const name = (item && item.name) || `fitlog-image-${i + 1}.jpg`;
-    return new File([blob], name, { type: blob.type || 'image/jpeg' });
-  });
-  const fileList = [file, ...extraFiles];
+// 打开分享弹窗时后台预生成 5 个时间范围的 CSV
+async function preloadTrainingShare() {
+  const [sessions, body] = await Promise.all([getAll('sessions'), getCurrentBody()]);
+  const moods = moodExportIncluded() ? (await getMoodNotes()) : [];
+  for (const range of Object.keys(SHARE_RANGE_LABELS)) {
+    const cutoff = getRangeStart(range);
+    const scoped = cutoff ? sessions.filter(s => new Date(s.startedAt).getTime() >= cutoff) : sessions;
+    const scopedMoods = moods.filter(m => !cutoff || new Date(m.createdAt).getTime() >= cutoff);
+    const rows = buildTrainingCsvRows(scoped, body, scopedMoods);
+    const text = csvSerialize(rows);
+    const safeLabel = String(SHARE_RANGE_LABELS[range]).replace(/[\\/:*?"<>|]/g, '');
+    const name = `fitlog-training-${safeLabel}-${new Date().toISOString().slice(0, 10)}.csv`;
+    csvShareCache.training[range] = {
+      text, name, scoped, empty: rows.length === 1, blob: makeCsvBlob(text)
+    };
+  }
+}
 
-  const canFiles = Boolean(
-    navigator.share &&
-    typeof File === 'function' &&
-    typeof navigator.canShare === 'function' &&
-    navigator.canShare({ files: fileList })
-  );
-  // 探测：把 canShare 的真实结果直接显示出来，便于安卓/iOS 两侧对比
-  showToast(`[测试3] canShare(files)=${canFiles}，共 ${fileList.length} 个附件`);
+// 课表预加载（进入课表页/切周时调用）
+async function preloadWeeklyShare() {
+  const text = await buildWeeklyCsvState();
+  const name = `fitlog-课表-${mondayOfDate()}.csv`;
+  csvShareCache.weekly = { text, name, blob: makeCsvBlob(text) };
+}
 
-  // 关键修复：navigator.share 是首个消耗用户手势的操作，下载必须在它"之后"触发
-  let downloadsDone = false;
+// 调起系统分享面板，优先直接分享 CSV 等文件附件；若设备不支持分享该类型文件则自动降级为纯文本分享
+// 测试4：新增 downloads 回调——下载（a.click）放到 navigator.share 发出之后执行，
+// 避免抢先消耗 Android 用户手势；Gemini 原有的「纯文件 payload + 多附件降级单附件」策略保留
+function shareText(text, title = 'FitLog 运动数据', files = [], downloads = null) {
   const runDownloads = () => {
-    if (downloadsDone || typeof downloads !== 'function') return;
-    downloadsDone = true;
+    if (typeof downloads !== 'function') return;
     try { downloads(); } catch (_) {}
   };
-
-  if (canFiles) {
-    try {
-      const p = navigator.share({ title, files: fileList });
-      runDownloads(); // share 已发出，此时下载不再影响手势
-      await p;
-      showToast('[测试3] 文件分享已调起，请选微信确认收到的是文件还是文本');
-      return;
-    } catch (err) {
-      if (err && err.name === 'AbortError') {
-        showToast('[测试3] 已取消分享，CSV 文件已下载');
-        return;
-      }
-      // 文件分享失败：手势已消耗，不能再调 navigator.share，直接复制兜底
-      const copied = await copyText(fallbackText || '');
-      showToast(`[测试3] 文件分享失败(${err && err.name || '未知'})，${copied ? '内容已复制请手动粘贴' : '请到下载目录找 CSV'}`);
-      return;
-    }
-  }
-
-  // canShare=false：走文本分享（唯一一次调用），失败再复制
-  if (navigator.share && fallbackText) {
-    try {
-      const p = navigator.share({ title, text: fallbackText });
-      runDownloads();
-      await p;
-      showToast('[测试3] canShare=false，已回退文本分享');
-      return;
-    } catch (err) {
-      if (err && err.name === 'AbortError') return;
-    }
-  }
-  runDownloads();
-  const copied = await copyText(fallbackText || '');
-  showToast(`[测试3] canShare=false 且文本分享失败，${copied ? '内容已复制' : '请到下载目录找 CSV'}`);
-}
-
-function shareText(text, title = 'FitLog 运动数据', files = []) {
   const copyFallback = (tip) => {
-    copyText(text || '').then(ok => showToast(ok ? `${tip}内容已复制，请打开 AI 助手粘贴发送` : `${tip}请打开 AI 助手手动发送`));
+    copyText(text || '').then(ok => showToast(ok ? `${tip}内容已复制，请打开目标应用粘贴发送` : `${tip}CSV 已保存到下载目录，请手动发送`));
   };
+
+  let canFiles = false;
+  let shareFiles = [];
+
+  if (files.length && typeof File === 'function' && typeof navigator.canShare === 'function') {
+    try {
+      shareFiles = files.map((item, i) => {
+        const blob = item && item.blob ? item.blob : item;
+        const name = (item && item.name) || `fitlog-file-${i + 1}.csv`;
+        const mime = blob.type || (name.endsWith('.csv') ? 'text/csv' : 'image/jpeg');
+        return new File([blob], name, { type: mime });
+      });
+      // 优先尝试纯文件分享（payload 不带 text）
+      if (navigator.canShare({ files: shareFiles })) {
+        canFiles = true;
+      } else {
+        // 多文件（CSV + 图片）整体不支持时，尝试只分享第一个 CSV 文件
+        const firstOnly = [shareFiles[0]];
+        if (shareFiles.length > 1 && navigator.canShare({ files: firstOnly })) {
+          shareFiles = firstOnly;
+          canFiles = true;
+        }
+      }
+    } catch (_) {}
+  }
+
+  // 探测提示：核心测试信息，安卓/iOS 对比用
+  showToast(`[测试4] canShare(files)=${canFiles}，附件 ${shareFiles.length} 个`);
+
   if (!navigator.share) {
+    runDownloads();
     copyFallback('当前环境不支持系统分享，');
     return;
   }
-  const base = { title, text: text || '' };
-  let payload = base;
-  // 只在调用前确认设备支持这些文件，才一次性带上；不做「先试文件、失败再试文本」的二次调用
-  if (files.length && typeof File === 'function' && typeof navigator.canShare === 'function') {
-    try {
-      const shareFiles = files.map((item, i) => {
-        const blob = item && item.blob ? item.blob : item;
-        const name = (item && item.name) || `fitlog-image-${i + 1}.jpg`;
-        return new File([blob], name, { type: blob.type || 'image/jpeg' });
-      });
-      if (navigator.canShare({ files: shareFiles })) payload = { ...base, files: shareFiles };
-    } catch (_) {}
-  }
-  navigator.share(payload)
-    .then(() => showToast(payload.files ? '已调起系统分享，附件已随分享发出' : '已调起系统分享，可选择任意 AI 助手'))
+
+  const payload = canFiles ? { title, files: shareFiles } : { title, text: text || '' };
+  const p = navigator.share(payload);  // 必须先同步调用，抢在手势失效前
+  runDownloads();                      // 分享已发出，此时下载不再影响手势
+  p.then(() => showToast(canFiles ? '[测试4] 文件分享已调起，请确认收到的是 CSV 文件' : '[测试4] 已调起文本分享（设备不支持文件直传）'))
     .catch(err => {
       if (err && err.name === 'AbortError') {
         copyText(text || '');
-        showToast('已取消分享，数据已下载，内容已复制到剪贴板');
+        showToast('[测试4] 已取消分享，CSV 文件已保存到下载目录');
       } else {
-        copyFallback('系统分享未成功，');
+        copyFallback('[测试4] 系统分享未成功，');
       }
     });
 }
@@ -4603,11 +4543,11 @@ function bindEvents() {
   });
   $('btnExportShare').addEventListener('click', () => { preloadTrainingShare(); openDialog('shareDialog'); });
   $('quickExportShareBtn').addEventListener('click', () => { preloadTrainingShare(); openDialog('shareDialog'); });
+  // 测试4：点击处理函数同步，零 await，保证 navigator.share 在手势栈内
   $('shareDialog').addEventListener('click', e => {
     const rangeBtn = e.target.closest('[data-share-range]');
     if (!rangeBtn) return;
     closeDialog('shareDialog');
-    // 测试3：同步调用，数据已在弹窗打开时预加载，整条链无 await
     exportShareDataSync(rangeBtn.dataset.shareRange);
   });
   $('importJsonInput').addEventListener('change', event => importJson(event.target.files?.[0]));
