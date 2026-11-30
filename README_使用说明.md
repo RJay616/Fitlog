@@ -1,4 +1,4 @@
-# FitLog v1.43-test4（CSV 文件分享·融合测试版 · 非正式版）
+# FitLog v1.43-test5（CSV 文件分享·MIME 修正测试版 · 非正式版）
 
 > ⚠️ **这是测试版**，只用于验证「安卓能否把 CSV 作为真正的文件发到微信」。不要作为日常版本长期使用。正式稳定版仍是 **v1.42**。
 
@@ -6,30 +6,34 @@ FitLog 是个人运动训练记录与指导工具：动作库、训练课程、�
 
 ---
 
-## 本版来源与改动
+## test4 测试结果与 test5 修复依据
 
-`app.js` 主体采用 Gemini 写的 `app_v143.js`（保留其 CSV→File 构造、payload 只带 files 不带 text、多附件降级单附件、失败只复制不重试）；其余 8 个文件以 v1.42 为基准配套，版本统一 `1.43-test4`。
+- **iOS**：训练数据导出、课表导出**均可正常分享 CSV 文件** ✅
+- **安卓**：报「系统分享未成功，内容已复制」——注意这**不是** `NotAllowedError`，说明 user gesture 问题已解决、`navigator.share()` 已成功调起，只是**系统/Voice 目标拒绝了这次文件分享**。
 
-在 Gemini 代码基础上融合了 v3 测试版已验证的**用户手势修复**（这是前三轮失败的根因）：
+Chrome 官方文档明确 Web Share 支持的是「文本文档（text documents）」，而此前 CSV 附件的 MIME 是 `text/csv;charset=utf-8`。iOS 接受该类型，Android 系统分享面板对 `text/csv` 兼容性差——这是两端表现不一致的最可能原因。
+
+### 本版改动（在 test4 基础上）
 
 | 项目 | 说明 |
 | --- | --- |
-| 预加载消除 await 断点 | 打开导出弹窗时后台算好 5 个时间范围的 CSV；进入课表页时算好课表 CSV。点击时间范围时从缓存同步取出，`navigator.share()` 在用户手势同步栈内调用，链路零 `await` |
-| 下载延后到分享之后 | 把 Gemini 原来的「先 `downloadFile` 再分享」改为 `const p = navigator.share(payload); downloads();`——`a.click()` 不再抢先消耗安卓用户手势，下载仍会完成留档 |
-| 截图不混入附件 | 同步分享只带 CSV 单个附件，截图延后单独下载，避免拖累 `canShare` 判断 |
-| 探测提示 | 分享时弹 `[测试4] canShare(files)=true/false，附件 N 个`，安卓/iOS 对比用 |
+| **CSV MIME 改为 text/plain** | 附件 File 的 type 由 `text/csv` 改为 `text/plain`（Chrome 文档明确支持的文档类型），**文件名仍保留 `.csv`**——接收方按文件名识别，不受影响。图片附件不受影响 |
+| **错误诊断增强** | 分享失败的提示里显示具体错误名：`[测试5] 系统分享失败(NotAllowedError/TypeError/...)，内容已复制…`，便于一次定位 |
+| 保留 test4 全部修复 | 预加载消除 await 断点、下载延后到分享之后、截图不混入附件、纯文件 payload（不带 text） |
 
 ## 测试方法
 
-1. 联网打开一次页面，让 Service Worker 缓存 `1.43-test4`。
+1. 联网打开一次页面，让 Service Worker 缓存 `1.43-test5`。
 2. 「我的」→「导出训练数据并分享」→ **等半秒** → 选任一时间范围（若提示"数据准备中"再点一次）。
-3. 记下 toast 里的 `canShare(files)=true/false`。
+3. 记下 toast：`canShare(files)=true/false，附件 N 个`。
 4. 分享面板弹出后选**微信**，确认对方收到的是 `.csv 文件` 还是一段文字。
-5. 课表页「导出并分享」同样测一次；模板下载并分享也测一次。
+5. 课表页「导出并分享」同样测一次。
 
-反馈要点：**安卓的 canShare 结果 + 微信收到的形式**。
+反馈要点（请一并给出）：
+1. **微信收到的是 CSV 文件还是文本？**
+2. **失败时 toast 里的错误名**（如 `系统分享失败(NotAllowedError)` 括号里的内容）。
 
-> 若仍报 `NotAllowedError` 或 `系统分享未成功`，说明预加载、同步栈、下载时序都已排除，可判定为 Android Web Share 平台限制，建议回到 v1.42 现状。
+> 若改 `text/plain` 后安卓仍失败，结合错误名即可判定为 Android Web Share 平台限制，建议回到 v1.42 现状（iOS 可用文件分享，安卓走文本）。
 
 ---
 
