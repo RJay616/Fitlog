@@ -361,6 +361,8 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
 .weekly-date-head{min-width:112px;line-height:1.35}
 .weekly-date-head small{display:block;font-size:10px;font-weight:400;color:var(--muted)}
 .weekly-cell{height:76px;line-height:1.45}
+.weekly-done-mark{display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;border-radius:50%;background:#dcfce7;color:#15803d;font-size:12px;font-weight:800;margin-right:4px;vertical-align:middle}
+.weekly-missed-mark{display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;border-radius:50%;background:#fee2e2;color:#b91c1c;font-size:12px;font-weight:800;margin-right:4px;vertical-align:middle}
 .weekly-cell-text{display:block;color:var(--ink);word-break:break-word;margin-bottom:3px}
 .weekly-plan-link{display:inline-block;border:0;background:#e3f0ff;color:#1257a0;border-radius:7px;padding:3px 6px;font-size:11px;font-weight:600;cursor:pointer;margin-bottom:3px;max-width:100%;word-break:break-word}
 .weekly-edit-cell{border:0;background:transparent;color:#8fa1b5;cursor:pointer;font-size:12px;padding:0 3px}
@@ -376,6 +378,18 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
 .history-week-row{display:flex;justify-content:space-between;align-items:center;gap:10px;border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:var(--card)}
 .history-week-row b{font-size:13px;color:var(--ink)}
 .history-week-row small{display:block;color:var(--muted);font-size:11px;margin-top:2px}
+/* 打卡截图（v1.38） */
+.checkin-photo-block{border-top:1px solid var(--line);padding-top:10px;margin-top:6px}
+.checkin-photo-label{display:block;font-size:12px;color:var(--muted);margin-bottom:6px}
+.checkin-photo-block input[type=file]{width:100%;font-size:12px}
+.checkin-photo-preview{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.checkin-photo-item{position:relative;width:72px;height:72px}
+.checkin-photo-item img{width:72px;height:72px;object-fit:cover;border-radius:8px;border:1px solid var(--line);cursor:pointer}
+.photo-remove{position:absolute;top:-6px;right:-6px;width:20px;height:20px;border-radius:50%;border:0;background:#dc2626;color:#fff;font-size:14px;line-height:20px;cursor:pointer;padding:0}
+.session-photos{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+.session-photo-thumb{width:64px;height:64px;object-fit:cover;border-radius:8px;border:1px solid var(--line);cursor:pointer}
+.image-preview-img{display:block;max-width:100%;max-height:70vh;margin:0 auto;border-radius:10px}
+
 @media(orientation:landscape) and (max-height:620px){
   .weekly-table{min-width:760px;font-size:10px}
   .weekly-cell{height:auto;min-height:58px;padding:4px 3px}
@@ -383,6 +397,12 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
   .weekly-table-transpose .weekly-row-head{width:54px;min-width:54px;max-width:54px}
   .weekly-week-label small{display:none}
 }
+/* 横屏全屏查看（v1.38） */
+:fullscreen{background:var(--bg);overflow:auto}
+:fullscreen #page-weekly{max-width:none;width:100%;padding:12px 16px}
+:fullscreen .weekly-table{min-width:100%;font-size:12px}
+:fullscreen .weekly-cell{height:auto;min-height:72px}
+:fullscreen .weekly-table-wrap{overflow-x:visible}
 
 @media(min-width:650px){
   main{padding-top:25px}

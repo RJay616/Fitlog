@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.37';
+const APP_VERSION = '1.38';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -401,6 +401,28 @@ function weeklyDayMuscles(day, cellMap, planMap, exerciseMap) {
   return [...parts];
 }
 
+// 课表格子完成状态（v1.38）：done=已完成（绿勾）/ missed=已过时间未完成（红叉）/ pending=未到时间
+// 关联课程的格子按「同日 + 同 planId」匹配已保存的训练；纯文字格子按当天是否有运动记录判断
+function weeklyCellDoneState(cell, dateStr, slotKey, sessions) {
+  if (!cell || (!cell.planId && !cell.text)) return null;
+  let daySessions;
+  try {
+    daySessions = (sessions || []).filter(s => {
+      const d = isoDateLocal(new Date(s.startedAt));
+      return d === dateStr;
+    });
+  } catch (_) { daySessions = []; }
+  let done;
+  if (cell.planId) done = daySessions.some(s => s.planId === cell.planId);
+  else done = daySessions.length > 0;
+  if (done) return 'done';
+  const slotEndHour = { morning: 12, afternoon: 18, evening: 24 }[slotKey] ?? 24;
+  const deadline = slotEndHour >= 24
+    ? new Date(`${dateStr}T23:59:59`).getTime()
+    : new Date(`${dateStr}T${String(slotEndHour).padStart(2, '0')}:00:00`).getTime();
+  return Date.now() > deadline ? 'missed' : 'pending';
+}
+
 /* ===== 课表 CSV 模板 / 导入 / 导出（v1.37） ===== */
 const WEEKLY_CSV_TAG = 'FITLOG课表v1';
 const WEEKLY_COURSE_HEADER = ['课程名', '动作名', '部位', '组数', '每组目标', '目标单位', '组间休息秒', '节奏'];
@@ -461,7 +483,7 @@ function parseTempo(raw) {
     else if (/呼/.test(label)) tone = 'e';
     else if (/停|稳|保持|顶峰|静止|撑住/.test(label)) tone = 'h';
     else if (label === '收' && /放/.test(next)) tone = 'e';
-    else if (/推|拉|夹|顶|撑|起|举|踮|踢|开|展|抬|卷|迈|出|上|收/.test(label)) tone = 'e';
+    else if (/推|拉|夹|顶|撑|压|起|举|踮|踢|开|展|抬|卷|迈|出|上|收/.test(label)) tone = 'e';
     else if (/下|放|落|回|降|伏|俯|蹲|合|收/.test(label)) tone = 'i';
     else tone = pos === 1 ? 'i' : (pos === total ? 'e' : 'h');
     return beat(label, p.seconds, tone);
@@ -606,29 +628,20 @@ async function buildWeeklyCsvState() {
   return csvSerialize(rows, true);
 }
 
-function downloadWeeklyTemplate() {
-  downloadFile(`fitlog-课表模板-${mondayOfDate()}.csv`, buildWeeklyTemplateCsv(), 'text/csv;charset=utf-8');
-  showToast('模板已下载，编辑后可在「导入课表」里导入');
+async function downloadWeeklyTemplate() {
+  const text = buildWeeklyTemplateCsv();
+  downloadFile(`fitlog-课表模板-${mondayOfDate()}.csv`, '\uFEFF' + text, 'text/csv;charset=utf-8');
+  const copied = await copyText(text);
+  showToast(copied ? '模板已下载并复制，正在调起系统分享…' : '模板已下载，可发给他人或在导入课表中使用');
+  shareText(text, 'FitLog 课表模板');
 }
 
 async function exportWeeklyCsv() {
   const text = await buildWeeklyCsvState();
   const name = `fitlog-课表-${mondayOfDate()}.csv`;
-  downloadFile(name, text, 'text/csv;charset=utf-8');
-  try {
-    if (navigator.share && navigator.canShare && typeof File === 'function') {
-      const file = new File([text], name, { type: 'text/csv;charset=utf-8' });
-      if (navigator.canShare({ files: [file] })) {
-        await navigator.share({ title: 'FitLog 课表（含动作详情）', files: [file] });
-        showToast('课表 CSV 已下载并调起系统分享');
-        return;
-      }
-    }
-  } catch (error) {
-    if (error && error.name === 'AbortError') { showToast('已取消分享，CSV 已下载'); return; }
-  }
+  downloadFile(name, '\uFEFF' + text, 'text/csv;charset=utf-8');
   const copied = await copyText(text);
-  showToast(copied ? '课表 CSV 已下载并复制，正在调起文本分享…' : '课表 CSV 已下载，复制受限请在分享面板中手动选择');
+  showToast(copied ? '课表 CSV 已下载并复制，正在调起系统分享…' : '课表 CSV 已下载，复制受限请在分享面板中手动选择文本');
   shareText(text, 'FitLog 课表（含动作详情）');
 }
 
@@ -1685,18 +1698,82 @@ function sessionCardHtml(s, moodMap = null) {
     const detail = s.checkinType === 'run'
       ? `身高 ${fmtBodyNum(c.height)}cm · 体重 ${fmtBodyNum(c.weight)}kg`
       : escapeHtml(c.note || '自定义运动打卡');
-    return `<article class="item-card"><div class="session-date">${escapeHtml(dateLabel(s.startedAt))} <span class="tag">打卡</span></div><div class="session-title">${escapeHtml(s.planName || '运动打卡')}</div><div class="session-meta">${meta}</div><div class="session-exercises">${detail}</div>${moodHtml}${actions}</article>`;
+    return `<article class="item-card"><div class="session-date">${escapeHtml(dateLabel(s.startedAt))} <span class="tag">打卡</span></div><div class="session-title">${escapeHtml(s.planName || '运动打卡')}</div><div class="session-meta">${meta}</div><div class="session-exercises">${detail}</div>${checkinImagesHtml(s.images)}${moodHtml}${actions}</article>`;
   }
   const names = (s.exercises || []).map(e => e.name).join('、');
   return `<article class="item-card"><div class="session-date">${escapeHtml(dateLabel(s.startedAt))}</div><div class="session-title">${escapeHtml(s.planName || '自由训练')}</div><div class="session-meta">${Math.round((s.durationSeconds || 0) / 60)} 分钟 · ${(s.exercises || []).length} 个动作</div><div class="session-exercises">${escapeHtml(names || '无动作明细')}</div>${moodHtml}${actions}</article>`;
 }
 
+// 打卡截图的缩略图 HTML（卡片/详情共用），点击放大
+function checkinImagesHtml(images) {
+  if (!Array.isArray(images) || !images.length) return '';
+  return `<div class="session-photos">${images.map((src, i) =>
+    `<img src="${src}" alt="运动截图${i + 1}" data-session-photo="${escapeHtml(src)}" class="session-photo-thumb">`).join('')}</div>`;
+}
+
 /* ===== 运动打卡 ===== */
+let draftCheckinImages = []; // 本次打卡待保存的截图（压缩后的 dataURL）
+
+// 压缩图片为 dataURL：最长边限制 1400px，JPEG 质量 0.72，控制 IndexedDB 与导出体积
+function compressImageToDataUrl(file, maxSide = 1400, quality = 0.72) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('图片读取失败'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('图片解析失败'));
+      img.onload = () => {
+        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w; canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function renderCheckinPhotoPreview() {
+  const box = $('checkinPhotoPreview');
+  if (!box) return;
+  box.innerHTML = draftCheckinImages.map((src, i) =>
+    `<div class="checkin-photo-item"><img src="${src}" alt="截图${i + 1}" data-checkin-photo-view="${i}"><button type="button" class="photo-remove" data-checkin-photo-remove="${i}" title="移除">×</button></div>`
+  ).join('');
+}
+
+async function handleCheckinPhotos(event) {
+  const files = [...(event.target.files || [])];
+  if (!files.length) return;
+  const room = Math.max(0, 3 - draftCheckinImages.length);
+  if (room <= 0) { showToast('最多上传 3 张截图'); event.target.value = ''; return; }
+  let added = 0;
+  for (const file of files.slice(0, room)) {
+    try {
+      const dataUrl = await compressImageToDataUrl(file);
+      draftCheckinImages.push(dataUrl);
+      added++;
+    } catch (e) { showToast('有图片处理失败，已跳过'); }
+  }
+  event.target.value = '';
+  renderCheckinPhotoPreview();
+  if (added) showToast(`已添加 ${added} 张截图`);
+}
+
 async function openCheckinDialog() {
   const body = await getCurrentBody();
   $('checkinHeight').value = body.height ?? '';
   $('checkinWeight').value = body.weight ?? '';
   $('checkinType').value = 'run';
+  $('checkinPhotos').value = '';
+  draftCheckinImages = [];
+  renderCheckinPhotoPreview();
   toggleCheckinFields();
   openDialog('checkinDialog');
 }
@@ -1743,8 +1820,10 @@ async function saveCheckin() {
     session.checkin = { name, sets, reps, minutes, weightKg, note };
   }
 
+  if (draftCheckinImages.length) session.images = draftCheckinImages.slice();
   await put('sessions', session);
   closeDialog('checkinDialog');
+  draftCheckinImages = [];
   showToast('打卡已保存到运动记录');
   await renderHome();
   if (currentPage === 'history') await renderHistory();
@@ -2241,6 +2320,9 @@ async function renderWeeklyTable() {
   const planMap = new Map(plans.map(p => [p.id, p]));
   const exercises = await getAll('exercises');
   const exerciseMap = new Map(exercises.map(e => [e.id, e]));
+  const sessions = await getAll('sessions');
+  const datesForWeek = weekDates(weekStart);
+  const dateByDay = Object.fromEntries(datesForWeek.map(d => [d.day, d.date]));
 
   const allWeeks = [...new Set([...Object.keys(schedule.weeks), schedule.currentWeekStart, weekStart])].sort().reverse();
   const select = $('weeklyWeekSelect');
@@ -2263,10 +2345,15 @@ async function renderWeeklyTable() {
         ? `<button type="button" class="weekly-plan-link" data-weekly-view-plan="${escapeHtml(plan.id)}">${escapeHtml(plan.name)} ›</button>`
         : (cell?.planId ? '<span class="weekly-cell-text muted">课程已删除</span>' : '');
       const attr = `${d.day}|${slot.key}`;
+      const state = weeklyCellDoneState(cell, dateByDay[d.day], slot.key, sessions);
+      const mark = state === 'done'
+        ? '<span class="weekly-done-mark" title="已完成">✓</span>'
+        : state === 'missed'
+          ? '<span class="weekly-missed-mark" title="已过时间未完成">✕</span>' : '';
       const inner = (text || planHtml)
         ? `${text}${planHtml}<button type="button" class="weekly-edit-cell" data-weekly-cell="${escapeHtml(attr)}" title="编辑">✎</button>`
         : `<button type="button" class="weekly-empty-cell" data-weekly-cell="${escapeHtml(attr)}">＋ 添加</button>`;
-      return `<td class="weekly-cell">${inner}</td>`;
+      return `<td class="weekly-cell">${mark}${inner}</td>`;
     }).join('');
     return `<tr><th class="weekly-row-head">${slot.label}</th>${tds}</tr>`;
   };
@@ -2282,6 +2369,34 @@ async function renderWeeklyTable() {
   wrap.innerHTML = `
     <div class="weekly-week-label">当前查看：<b>${weekLabel(weekStart, schedule.currentWeekStart)}</b> · ${weekStart}<br><small>竖屏左右滑动、首列固定；横屏可看全 7 天。</small></div>
     <table class="weekly-table weekly-table-transpose">${head}<tbody>${WEEK_SLOTS.map(slotRow).join('')}${muscleRow}</tbody></table>`;
+}
+
+// 横屏查看（v1.38）：进入全屏并尝试锁定横屏，再点一次或 Esc 退出
+let weeklyLandscapeOn = false;
+async function toggleWeeklyLandscape() {
+  try {
+    if (!weeklyLandscapeOn) {
+      const el = document.documentElement;
+      if (el.requestFullscreen) await el.requestFullscreen();
+      else if (document.body.webkitRequestFullscreen) document.body.webkitRequestFullscreen();
+      try { if (screen.orientation && screen.orientation.lock) await screen.orientation.lock('landscape'); } catch (_) {}
+      weeklyLandscapeOn = true;
+      $('weeklyLandscapeBtn').textContent = '退出横屏';
+      showToast('已全屏显示；若未自动横屏，请手动旋转手机');
+    } else {
+      await exitWeeklyLandscape();
+    }
+  } catch (e) {
+    showToast('无法进入全屏，请改用手机横屏后查看');
+  }
+}
+
+async function exitWeeklyLandscape() {
+  weeklyLandscapeOn = false;
+  const btn = $('weeklyLandscapeBtn');
+  if (btn) btn.textContent = '横屏查看';
+  try { if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock(); } catch (_) {}
+  try { if (document.fullscreenElement && document.exitFullscreen) await document.exitFullscreen(); } catch (_) {}
 }
 
 let weeklyEditingCell = null;
@@ -3566,7 +3681,7 @@ async function showSessionDetail(id) {
     const body = s.checkinType === 'run'
       ? `时间：${fmtPlainNum(c.minutes ?? Math.round((s.durationSeconds || 0) / 60))} 分钟<br>距离：${fmtPlainNum(c.distanceKm)} 公里<br>平均心率：${fmtPlainNum(c.heartRate)} 次/分<br>身高：${fmtBodyNum(c.height)} cm<br>体重：${fmtBodyNum(c.weight)} kg`
       : `运动名称：${escapeHtml(c.name || s.planName || '')}<br>组数：${fmtPlainNum(c.sets)}<br>每组次数：${fmtPlainNum(c.reps)}<br>时长：${fmtPlainNum(c.minutes ?? Math.round((s.durationSeconds || 0) / 60))} 分钟<br>重量：${fmtPlainNum(c.weightKg)} kg<br>备注：${escapeHtml(c.note || '无')}`;
-    $('detailContent').innerHTML = `<div class="detail-line"><b>${escapeHtml(dateLabel(s.startedAt))} · 运动打卡</b><br>${body}</div>`;
+    $('detailContent').innerHTML = `<div class="detail-line"><b>${escapeHtml(dateLabel(s.startedAt))} · 运动打卡</b><br>${body}</div>${checkinImagesHtml(s.images)}`;
     openDialog('detailDialog');
     return;
   }
@@ -3640,7 +3755,7 @@ function checkBackupReminder(force = false) {
 }
 
 /* ===== 训练明细 CSV：同一次训练的同一动作只占一行 ===== */
-const TRAINING_CSV_HEADER = ['训练日期', '课程', '动作类别', '动作', '组数', '总次数', '左侧次数', '右侧次数', '总时长秒', '重量kg', '分组明细', '备注', '身高cm', '体重kg'];
+const TRAINING_CSV_HEADER = ['训练日期', '课程', '动作类别', '动作', '组数', '总次数', '左侧次数', '右侧次数', '总时长秒', '重量kg', '分组明细', '备注', '身高cm', '体重kg', '截图'];
 
 function csvCell(value) {
   return `"${String(value ?? '').replace(/"/g, '""')}"`;
@@ -3685,7 +3800,8 @@ function buildTrainingCsvRows(sessions, body = null, moods = []) {
         isRun ? 1 : (c.sets ?? ''), isRun ? '' : (c.reps ?? ''), '', '',
         c.minutes != null ? Math.round(Number(c.minutes) * 60) : Math.round(s.durationSeconds || 0),
         isRun ? '' : (c.weightKg ?? ''), '', detail,
-        c.height ?? currentHeight, c.weight ?? currentWeight
+        c.height ?? currentHeight, c.weight ?? currentWeight,
+        (s.images || []).length ? `截图${s.images.length}张（见同时导出的图片文件）` : ''
       ]);
       return;
     }
@@ -3708,7 +3824,7 @@ function buildTrainingCsvRows(sessions, body = null, moods = []) {
         sum('reps') || '', sum('leftReps') || '', sum('rightReps') || '',
         sum('durationSeconds') || '', weights.join(' / ') || '',
         sets.map(setDetailText).join('；'), notes.join('；'),
-        currentHeight, currentWeight
+        currentHeight, currentWeight, ''
       ]);
     });
   });
@@ -3717,7 +3833,7 @@ function buildTrainingCsvRows(sessions, body = null, moods = []) {
   [...moods].sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt)).forEach(m => {
     rows.push([
       dateLabel(m.createdAt), '心情记录', '心情/状态', '心情记录',
-      '', '', '', '', '', '', '', m.content || '', '', ''
+      '', '', '', '', '', '', '', m.content || '', '', '', ''
     ]);
   });
   return rows;
@@ -3811,6 +3927,32 @@ function getRangeStart(range) {
   return start.getTime();
 }
 
+function dataUrlToBlob(dataUrl) {
+  const parts = String(dataUrl).split(',');
+  const mime = (parts[0].match(/data:([^;]+)/) || [])[1] || 'image/jpeg';
+  const bytes = atob(parts[1] || '');
+  const arr = new Uint8Array(bytes.length);
+  for (let i = 0; i < bytes.length; i++) arr[i] = bytes.charCodeAt(i);
+  return new Blob([arr], { type: mime });
+}
+
+// 把 dataURL 图片导出为独立图片文件下载，返回 { name, blob } 供系统分享一并带上
+function exportCheckinImages(sessions) {
+  const out = [];
+  let n = 0;
+  for (const s of [...sessions].sort((a, b) => new Date(a.startedAt) - new Date(b.startedAt))) {
+    for (const src of (s.images || [])) {
+      n++;
+      const day = isoDateLocal(new Date(s.startedAt));
+      const name = `fitlog-截图-${day}-${n}.jpg`;
+      const blob = dataUrlToBlob(src);
+      downloadFile(name, blob, blob.type || 'image/jpeg');
+      out.push({ name, blob });
+    }
+  }
+  return out;
+}
+
 async function exportShareData(range = 'all') {
   const [sessions, body] = await Promise.all([getAll('sessions'), getCurrentBody()]);
   const cutoff = getRangeStart(range);
@@ -3827,9 +3969,11 @@ async function exportShareData(range = 'all') {
   const text = csvSerialize(rows);
   const safeLabel = String(rangeLabel).replace(/[\\/:*?"<>|]/g, '');
   downloadFile(`fitlog-training-${safeLabel}-${new Date().toISOString().slice(0, 10)}.csv`, '\uFEFF' + text, 'text/csv;charset=utf-8');
+  const imageFiles = exportCheckinImages(scoped);
   const copied = await copyText(text);
-  showToast(copied ? `${rangeLabel}训练数据已下载并复制，正在调起系统分享…` : `${rangeLabel}训练数据已下载，复制受限请在分享面板中手动选择文本`);
-  shareText(text);
+  const photoTip = imageFiles.length ? `，并导出 ${imageFiles.length} 张截图` : '';
+  showToast(copied ? `${rangeLabel}训练数据已下载并复制${photoTip}，正在调起系统分享…` : `${rangeLabel}训练数据已下载${photoTip}，复制受限请在分享面板中手动选择文本`);
+  shareText(text, 'FitLog 运动数据', imageFiles.map(f => f.blob));
 }
 
 // 单个动作的 CSV：含该动作全部训练历史、次数/时长、负重/容量与累计趋势
@@ -3879,18 +4023,25 @@ async function exportExerciseHistoryCsv(exerciseId) {
   shareText(text, `FitLog ${safeName} 动作数据`);
 }
 
-// 调起系统分享面板，由用户选择任意 AI 助手；不再强跳固定网站
-function shareText(text, title = 'FitLog 运动数据') {
+// 调起系统分享面板，由用户选择任意 AI 助手；有图片时优先连图片一起分享
+function shareText(text, title = 'FitLog 运动数据', files = []) {
   if (navigator.share) {
-    navigator.share({ title, text: text || '' })
-      .then(() => showToast('已调起系统分享，可选择任意 AI 助手'))
+    const payload = { title, text: text || '' };
+    if (files.length && typeof File === 'function' && navigator.canShare) {
+      try {
+        const shareFiles = files.map((blob, i) => new File([blob], `fitlog-image-${i + 1}.jpg`, { type: blob.type || 'image/jpeg' }));
+        if (navigator.canShare({ files: shareFiles })) payload.files = shareFiles;
+      } catch (_) {}
+    }
+    navigator.share(payload)
+      .then(() => showToast('已调起系统分享，可选择任意 AI 助手（图片已同时下载）'))
       .catch(err => {
         if (err && err.name === 'AbortError') showToast('已取消分享，数据仍在剪贴板中');
-        else showToast('系统分享不可用，数据已复制，请手动粘贴到 AI 助手');
+        else showToast('系统分享不可用，数据已复制、图片已下载，请手动发给 AI 助手');
       });
     return;
   }
-  showToast('数据已复制，请打开任意 AI 助手粘贴');
+  showToast('数据已复制、图片已下载，请打开任意 AI 助手粘贴/发送');
 }
 
 async function refreshCurrentPage() {
@@ -4002,6 +4153,12 @@ function bindEvents() {
   });
 
   $('detailContent').addEventListener('click', async e => {
+    const photo = e.target.closest('[data-session-photo]');
+    if (photo) {
+      $('imagePreviewImg').src = photo.dataset.sessionPhoto;
+      openDialog('imagePreviewDialog');
+      return;
+    }
     const exportBtn = e.target.closest('[data-export-exercise-history]');
     if (exportBtn && activeDetailExerciseId) {
       await exportExerciseHistoryCsv(activeDetailExerciseId);
@@ -4040,6 +4197,7 @@ function bindEvents() {
     await renderWeeklyHistory();
   });
   $('downloadWeeklyTemplateBtn').addEventListener('click', downloadWeeklyTemplate);
+  $('weeklyLandscapeBtn').addEventListener('click', toggleWeeklyLandscape);
   $('importWeeklyBtn').addEventListener('click', () => {
     $('weeklyImportText').value = '';
     $('weeklyImportFileDialog').value = '';
@@ -4118,6 +4276,20 @@ function bindEvents() {
   });
   $('checkinType').addEventListener('change', toggleCheckinFields);
   $('saveCheckinBtn').addEventListener('click', saveCheckin);
+  $('checkinPhotos').addEventListener('change', handleCheckinPhotos);
+  $('checkinPhotoPreview').addEventListener('click', e => {
+    const remove = e.target.closest('[data-checkin-photo-remove]');
+    if (remove) {
+      draftCheckinImages.splice(Number(remove.dataset.checkinPhotoRemove), 1);
+      renderCheckinPhotoPreview();
+      return;
+    }
+    const view = e.target.closest('[data-checkin-photo-view]');
+    if (view) {
+      $('imagePreviewImg').src = draftCheckinImages[Number(view.dataset.checkinPhotoView)];
+      openDialog('imagePreviewDialog');
+    }
+  });
 
   $('toggleQuickCustomBtn').addEventListener('click', () => {
     const panel = $('quickCustomPanel');
@@ -4358,6 +4530,11 @@ function bindEvents() {
       showToast('课程已删除');
     }
     if (target.dataset.startPlan) startPlan(target.dataset.startPlan);
+    if (target.dataset.sessionPhoto) {
+      $('imagePreviewImg').src = target.dataset.sessionPhoto;
+      openDialog('imagePreviewDialog');
+      return;
+    }
     if (target.dataset.sessionDetail) showSessionDetail(target.dataset.sessionDetail);
     if (target.dataset.sessionMood) { await openSessionMoodDialog(target.dataset.sessionMood); return; }
     if (target.dataset.sessionDelete && confirm('确定删除这条训练记录吗？删除后无法恢复。')) {
