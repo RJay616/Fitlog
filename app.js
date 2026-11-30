@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.38';
+const APP_VERSION = '1.39';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -401,8 +401,9 @@ function weeklyDayMuscles(day, cellMap, planMap, exerciseMap) {
   return [...parts];
 }
 
-// 课表格子完成状态（v1.38）：done=已完成（绿勾）/ missed=已过时间未完成（红叉）/ pending=未到时间
+// 课表格子完成状态（v1.39）：done=已完成（绿勾）/ missed=已过时间未完成（红叉）/ pending=未到时间
 // 关联课程的格子按「同日 + 同 planId」匹配已保存的训练；纯文字格子按当天是否有运动记录判断
+// v1.39 截止：上午 12:00，下午与晚上共用 23:59:59
 function weeklyCellDoneState(cell, dateStr, slotKey, sessions) {
   if (!cell || (!cell.planId && !cell.text)) return null;
   let daySessions;
@@ -416,7 +417,7 @@ function weeklyCellDoneState(cell, dateStr, slotKey, sessions) {
   if (cell.planId) done = daySessions.some(s => s.planId === cell.planId);
   else done = daySessions.length > 0;
   if (done) return 'done';
-  const slotEndHour = { morning: 12, afternoon: 18, evening: 24 }[slotKey] ?? 24;
+  const slotEndHour = { morning: 12, afternoon: 24, evening: 24 }[slotKey] ?? 24;
   const deadline = slotEndHour >= 24
     ? new Date(`${dateStr}T23:59:59`).getTime()
     : new Date(`${dateStr}T${String(slotEndHour).padStart(2, '0')}:00:00`).getTime();
@@ -427,6 +428,13 @@ function weeklyCellDoneState(cell, dateStr, slotKey, sessions) {
 const WEEKLY_CSV_TAG = 'FITLOG课表v1';
 const WEEKLY_COURSE_HEADER = ['课程名', '动作名', '部位', '组数', '每组目标', '目标单位', '组间休息秒', '节奏'];
 const WEEKLY_CELL_HEADER = ['周起始日期', '星期', '时段', '格子文字', '关联课程名'];
+// v1.39：导出的课表 CSV 追加「完成状态」列（导入时解析只取前 5 列，自动忽略此列）
+const WEEKLY_CELL_EXPORT_HEADER = [...WEEKLY_CELL_HEADER, '完成状态'];
+function weeklyDoneLabel(state) {
+  if (state === 'done') return '✓ 已完成';
+  if (state === 'missed') return '✕ 已过时间未完成';
+  return '未到时间';
+}
 let weeklyImportParsed = null;
 
 function csvNum(value, fallback, min, max) {
@@ -587,15 +595,17 @@ function buildWeeklyTemplateCsv() {
   return csvSerialize(rows, true);
 }
 
-async function buildWeeklyCsvState() {
+// weekStart 传值时只导出该周（历史课表用）；不传则导出全部周
+async function buildWeeklyCsvState(weekStart = null) {
   const plans = await getAll('plans');
   const exercises = await getAll('exercises');
+  const sessions = await getAll('sessions');
   const planMap = new Map(plans.map(p => [p.id, p]));
   const exMap = new Map(exercises.map(e => [e.id, e]));
   const schedule = await getWeeklySchedule();
   const rows = [
     [WEEKLY_CSV_TAG],
-    ['# 本文件可直接修改后重新导入 FitLog；课程名相同的行会合成一套课程。'],
+    ['# 本文件可直接修改后重新导入 FitLog；课程名相同的行会合成一套课程。末列「完成状态」仅供参考，导入时忽略。'],
     ['[课程库]'],
     WEEKLY_COURSE_HEADER
   ];
@@ -610,17 +620,22 @@ async function buildWeeklyCsvState() {
       ]);
     }
   }
-  rows.push(['[周课表]'], WEEKLY_CELL_HEADER);
-  const weekStarts = [...new Set([...Object.keys(schedule.weeks), schedule.currentWeekStart])].sort();
+  rows.push(['[周课表]'], WEEKLY_CELL_EXPORT_HEADER);
+  const weekStarts = weekStart
+    ? [weekStart]
+    : [...new Set([...Object.keys(schedule.weeks), schedule.currentWeekStart])].sort();
   for (const ws of weekStarts) {
     const cells = schedule.weeks[ws]?.cells || {};
+    const dateByDay = Object.fromEntries(weekDates(ws).map(d => [d.day, d.date]));
     for (const day of WEEK_DAYS) {
       for (const slot of WEEK_SLOTS) {
         const cell = cells[weeklyCellKey(day, slot.key)];
         if (!cell || (!cell.text && !cell.planId)) continue;
+        const state = weeklyCellDoneState(cell, dateByDay[day], slot.key, sessions);
         rows.push([
           ws, day, slot.label, cell.text || '',
-          cell.planId ? (planMap.get(cell.planId)?.name || '') : ''
+          cell.planId ? (planMap.get(cell.planId)?.name || '') : '',
+          weeklyDoneLabel(state)
         ]);
       }
     }
@@ -636,13 +651,13 @@ async function downloadWeeklyTemplate() {
   shareText(text, 'FitLog 课表模板');
 }
 
-async function exportWeeklyCsv() {
-  const text = await buildWeeklyCsvState();
-  const name = `fitlog-课表-${mondayOfDate()}.csv`;
+// weekStart 传值时只导出并分享该周（历史课表用）
+async function exportWeeklyCsv(weekStart = null) {
+  const text = await buildWeeklyCsvState(weekStart);
+  const name = `fitlog-课表-${weekStart || mondayOfDate()}.csv`;
   downloadFile(name, '\uFEFF' + text, 'text/csv;charset=utf-8');
-  const copied = await copyText(text);
-  showToast(copied ? '课表 CSV 已下载并复制，正在调起系统分享…' : '课表 CSV 已下载，复制受限请在分享面板中手动选择文本');
-  shareText(text, 'FitLog 课表（含动作详情）');
+  const blob = new Blob(['\uFEFF' + text], { type: 'text/csv;charset=utf-8' });
+  shareText(text, 'FitLog 课表（含动作详情与完成状态）', [{ blob, name }]);
 }
 
 async function previewWeeklyImport() {
@@ -771,6 +786,7 @@ async function renderWeeklyHistory() {
     return `<div class="history-week-row">
       <div><b>${weekLabel(ws, schedule.currentWeekStart)}</b><small>${ws} · ${count} 个格子</small></div>
       <div class="dialog-actions" style="margin:0">
+        <button type="button" class="small-btn" data-history-export="${ws}" title="导出该周课表 CSV 并分享（含完成状态）">导出并分享</button>
         <button type="button" class="small-btn" data-history-view="${ws}">查看</button>
         ${isCurrent ? '' : `<button type="button" class="small-btn danger-text" data-history-delete="${ws}">删除</button>`}
       </div>
@@ -1790,10 +1806,12 @@ async function saveCheckin() {
   const session = { id: makeId(), kind: 'checkin', checkinType: type, startedAt: stamped, endedAt: stamped, exercises: [] };
 
   if (type === 'run') {
+    const hasImages = draftCheckinImages.length > 0;
     const minutes = Number($('checkinMinutes').value);
     const distance = Number($('checkinDistance').value);
-    if (!(minutes > 0)) { showToast('请填写跑步时间'); return; }
-    if (!(distance > 0)) { showToast('请填写跑步距离'); return; }
+    // v1.39：上传了运动截图后，时间与距离可留空（由截图提供数据）
+    if (!hasImages && !(minutes > 0)) { showToast('请填写跑步时间，或上传运动截图'); return; }
+    if (!hasImages && !(distance > 0)) { showToast('请填写跑步距离，或上传运动截图'); return; }
     const height = $('checkinHeight').value.trim();
     const weight = $('checkinWeight').value.trim();
     const heartRate = $('checkinHeartRate').value.trim();
@@ -1801,8 +1819,8 @@ async function saveCheckin() {
     session.planName = '跑步打卡';
     session.durationSeconds = Math.round(minutes * 60);
     session.checkin = {
-      minutes,
-      distanceKm: distance,
+      minutes: minutes > 0 ? minutes : null,
+      distanceKm: distance > 0 ? distance : null,
       height: height ? Number(height) : null,
       weight: weight ? Number(weight) : null,
       heartRate: heartRate ? Number(heartRate) : null
@@ -2332,8 +2350,9 @@ async function renderWeeklyTable() {
   }
 
   const dates = weekDates(weekStart);
+  // v1.39：表头只显示周一~周日，不再显示 2026-11-30 这类具体日期
   const head = `<thead><tr><th class="weekly-row-head">时间 / 部位</th>${
-    dates.map(d => `<th class="weekly-date-head"><span>${d.day}</span><small>${shortDate(d.date)}</small></th>`).join('')
+    dates.map(d => `<th class="weekly-date-head"><span>${d.day}</span></th>`).join('')
   }</tr></thead>`;
 
   const slotRow = slot => {
@@ -2366,23 +2385,26 @@ async function renderWeeklyTable() {
     return `<td class="weekly-muscles">${html}</td>`;
   }).join('')}</tr>`;
 
-  wrap.innerHTML = `
-    <div class="weekly-week-label">当前查看：<b>${weekLabel(weekStart, schedule.currentWeekStart)}</b> · ${weekStart}<br><small>竖屏左右滑动、首列固定；横屏可看全 7 天。</small></div>
-    <table class="weekly-table weekly-table-transpose">${head}<tbody>${WEEK_SLOTS.map(slotRow).join('')}${muscleRow}</tbody></table>`;
+  // v1.39：label 移到工具栏上方独立容器，横屏按钮在其右侧；label 不再显示具体日期
+  const label = $('weeklyWeekLabel');
+  if (label) label.innerHTML = `当前查看：<b>${weekLabel(weekStart, schedule.currentWeekStart)}</b>`;
+  wrap.innerHTML = `<table class="weekly-table weekly-table-transpose">${head}<tbody>${WEEK_SLOTS.map(slotRow).join('')}${muscleRow}</tbody></table>`;
 }
 
-// 横屏查看（v1.38）：进入全屏并尝试锁定横屏，再点一次或 Esc 退出
+// 横屏查看（v1.39）：只把课表区域全屏，不动整个页面；再点一次或 Esc 退出
 let weeklyLandscapeOn = false;
 async function toggleWeeklyLandscape() {
   try {
     if (!weeklyLandscapeOn) {
-      const el = document.documentElement;
+      const el = $('weeklyFullscreenArea') || $('weeklyTableWrap');
+      if (!el) { showToast('课表尚未加载'); return; }
       if (el.requestFullscreen) await el.requestFullscreen();
-      else if (document.body.webkitRequestFullscreen) document.body.webkitRequestFullscreen();
+      else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
       try { if (screen.orientation && screen.orientation.lock) await screen.orientation.lock('landscape'); } catch (_) {}
       weeklyLandscapeOn = true;
-      $('weeklyLandscapeBtn').textContent = '退出横屏';
-      showToast('已全屏显示；若未自动横屏，请手动旋转手机');
+      const btn = $('weeklyLandscapeBtn');
+      if (btn) btn.textContent = '退出横屏';
+      showToast('已全屏课表区域；若未自动横屏，请手动旋转手机');
     } else {
       await exitWeeklyLandscape();
     }
@@ -2398,6 +2420,15 @@ async function exitWeeklyLandscape() {
   try { if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock(); } catch (_) {}
   try { if (document.fullscreenElement && document.exitFullscreen) await document.exitFullscreen(); } catch (_) {}
 }
+
+// 用户按 Esc 退出全屏时同步按钮状态
+document.addEventListener('fullscreenchange', () => {
+  if (!document.fullscreenElement && weeklyLandscapeOn) {
+    weeklyLandscapeOn = false;
+    const btn = $('weeklyLandscapeBtn');
+    if (btn) btn.textContent = '横屏查看';
+  }
+});
 
 let weeklyEditingCell = null;
 
@@ -4023,25 +4054,30 @@ async function exportExerciseHistoryCsv(exerciseId) {
   shareText(text, `FitLog ${safeName} 动作数据`);
 }
 
-// 调起系统分享面板，由用户选择任意 AI 助手；有图片时优先连图片一起分享
+// 调起系统分享面板，由用户选择任意 AI 助手；有附件时优先连附件一起分享
+// files 元素可为 Blob（默认图片名）或 { blob, name }（v1.39 支持 CSV 等自定义文件名）
 function shareText(text, title = 'FitLog 运动数据', files = []) {
   if (navigator.share) {
     const payload = { title, text: text || '' };
     if (files.length && typeof File === 'function' && navigator.canShare) {
       try {
-        const shareFiles = files.map((blob, i) => new File([blob], `fitlog-image-${i + 1}.jpg`, { type: blob.type || 'image/jpeg' }));
+        const shareFiles = files.map((item, i) => {
+          const blob = item && item.blob ? item.blob : item;
+          const name = (item && item.name) || `fitlog-image-${i + 1}.jpg`;
+          return new File([blob], name, { type: blob.type || 'image/jpeg' });
+        });
         if (navigator.canShare({ files: shareFiles })) payload.files = shareFiles;
       } catch (_) {}
     }
     navigator.share(payload)
-      .then(() => showToast('已调起系统分享，可选择任意 AI 助手（图片已同时下载）'))
+      .then(() => showToast('已调起系统分享，可选择任意 AI 助手（附件已同时下载）'))
       .catch(err => {
-        if (err && err.name === 'AbortError') showToast('已取消分享，数据仍在剪贴板中');
-        else showToast('系统分享不可用，数据已复制、图片已下载，请手动发给 AI 助手');
+        if (err && err.name === 'AbortError') showToast('已取消分享，数据已下载到手机');
+        else showToast('系统分享不可用，文件已下载，请手动发给 AI 助手');
       });
     return;
   }
-  showToast('数据已复制、图片已下载，请打开任意 AI 助手粘贴/发送');
+  showToast('文件已下载，请打开任意 AI 助手手动发送');
 }
 
 async function refreshCurrentPage() {
@@ -4220,7 +4256,8 @@ function bindEvents() {
   });
   $('weeklyImportText').addEventListener('input', () => { previewWeeklyImport(); });
   $('weeklyImportConfirmBtn').addEventListener('click', applyWeeklyImport);
-  $('exportWeeklyBtn').addEventListener('click', exportWeeklyCsv);
+  // v1.39：包一层避免把 MouseEvent 当作 weekStart 传入
+  $('exportWeeklyBtn').addEventListener('click', () => exportWeeklyCsv());
 
   $('clearWeeklyBtn').addEventListener('click', async () => {
     const ws = await ensureWeeklyViewWeek();
@@ -4492,6 +4529,10 @@ function bindEvents() {
         await renderExercises();
         showToast('动作已删除');
       }
+    }
+    if (target.dataset.historyExport) {
+      await exportWeeklyCsv(target.dataset.historyExport);
+      return;
     }
     if (target.dataset.historyView) {
       weeklyViewWeekStart = target.dataset.historyView;

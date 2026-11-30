@@ -15,7 +15,7 @@
     <div class="brand"><div class="brand-mark">F</div><div><strong>FitLog</strong><small>我的私人运动教练</small></div></div>
     <div class="topbar-actions">
       <button id="helpBtn" class="help-btn" type="button" title="使用说明" aria-label="使用说明">?</button>
-      <span class="version-badge" id="appVersion">v1.38</span>
+      <span class="version-badge" id="appVersion">v1.39</span>
       <button id="installBtn" class="install-btn hidden" type="button">安装</button>
     </div>
   </header>
@@ -96,7 +96,6 @@
         <div>
           <div class="eyebrow">WEEKLY SCHEDULE</div>
           <h1>课表</h1>
-          <p>日期作列、上午 / 下午 / 晚上及部位作行；竖屏滑动，横屏看全一周。</p>
         </div>
         <div class="weekly-nav">
           <button type="button" class="small-btn" id="weeklyPrevBtn" title="上一周">‹</button>
@@ -109,15 +108,20 @@
         <button type="button" class="small-btn" id="downloadWeeklyTemplateBtn">下载模板并分享</button>
         <button type="button" class="small-btn" id="importWeeklyBtn">导入课表</button>
         <button type="button" class="small-btn" id="exportWeeklyBtn">导出并分享</button>
-        <button type="button" class="small-btn" id="weeklyLandscapeBtn">横屏查看</button>
         <button type="button" class="small-btn" id="weeklyHistoryBtn">历史课表</button>
         <button type="button" class="primary-small" id="editWeeklyBtn">✎ 编辑</button>
       </div>
       <div class="info-card">
         <b>使用说明</b>
-        <p>每格可写文字或关联课程，点课程名看动作详情。✓ 已完成、✕ 已过时间未完成。可下载 CSV 模板在电脑/手机上编辑后导入；导出的 CSV 含全部动作详情，改完还能再导入。「横屏查看」会全屏展示课表，再点一次退出。</p>
+        <p>每格可写文字或关联课程，点课程名看动作详情。✓ 已完成、✕ 已过时间未完成（上午 12 点、下午/晚上 24 点截止）。可下载 CSV 模板在电脑/手机上编辑后导入；导出的 CSV 含全部动作详情与完成状态，改完还能再导入。「横屏查看」只全屏课表区域，再点一次或按 Esc 退出。</p>
       </div>
-      <div id="weeklyTableWrap" class="weekly-table-wrap"></div>
+      <div id="weeklyFullscreenArea">
+        <div class="weekly-label-bar">
+          <div id="weeklyWeekLabel" class="weekly-week-label"></div>
+          <button type="button" class="small-btn" id="weeklyLandscapeBtn">横屏查看</button>
+        </div>
+        <div id="weeklyTableWrap" class="weekly-table-wrap"></div>
+      </div>
       <div class="dialog-actions" style="margin-top:12px">
         <button type="button" class="small-btn danger-text" id="clearWeeklyBtn">清空当前周课表</button>
       </div>
@@ -181,7 +185,7 @@
       </div>
       <div class="info-card">
         <b>版本信息</b>
-        <p>FitLog <span id="appVersionData">v1.38</span> · PWA · IndexedDB 本地存储</p>
+        <p>FitLog <span id="appVersionData">v1.39</span> · PWA · IndexedDB 本地存储</p>
         <p id="storageStatus">正在检查本地数据库……</p>
       </div>
     </section>
@@ -276,7 +280,7 @@
     </label>
 
     <div id="checkinRunFields">
-      <p class="dialog-hint">时间与距离为必填；身高体重会自动同步到身体数据，并沿用上次保存值。</p>
+      <p class="dialog-hint">时间与距离默认必填；上传运动截图后可留空。身高体重会自动同步到身体数据，并沿用上次保存值。</p>
       <div class="form-row-2">
         <label>时间（分钟）*<input id="checkinMinutes" type="number" min="0.1" max="1440" step="0.1" inputmode="decimal" placeholder="例如 30"></label>
         <label>距离（公里）*<input id="checkinDistance" type="number" min="0.01" max="500" step="0.01" inputmode="decimal" placeholder="例如 5.2"></label>

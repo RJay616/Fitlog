@@ -353,6 +353,10 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
 .weekly-toolbar{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}
 .weekly-week-label{font-size:11px;color:var(--muted);margin:2px 0 8px;line-height:1.5}
 .weekly-week-label b{color:var(--ink)}
+/* v1.39：当前查看标签 + 横屏按钮同一行 */
+.weekly-label-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:2px 0 8px}
+.weekly-label-bar .weekly-week-label{margin:0}
+.weekly-label-bar .small-btn{flex:0 0 auto}
 .weekly-table-wrap{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:8px}
 .weekly-table{width:100%;border-collapse:collapse;table-layout:fixed;min-width:880px;font-size:11px}
 .weekly-table th,.weekly-table td{border:1px solid var(--line);padding:6px 4px;vertical-align:top;text-align:left}
@@ -395,14 +399,12 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
   .weekly-cell{height:auto;min-height:58px;padding:4px 3px}
   .weekly-date-head{min-width:92px}
   .weekly-table-transpose .weekly-row-head{width:54px;min-width:54px;max-width:54px}
-  .weekly-week-label small{display:none}
 }
-/* 横屏全屏查看（v1.38） */
-:fullscreen{background:var(--bg);overflow:auto}
-:fullscreen #page-weekly{max-width:none;width:100%;padding:12px 16px}
-:fullscreen .weekly-table{min-width:100%;font-size:12px}
-:fullscreen .weekly-cell{height:auto;min-height:72px}
-:fullscreen .weekly-table-wrap{overflow-x:visible}
+/* 横屏全屏查看（v1.39）：只全屏课表区域，不影响整页 */
+#weeklyFullscreenArea:fullscreen{background:var(--bg);padding:12px 16px;overflow:auto}
+#weeklyFullscreenArea:fullscreen .weekly-table{min-width:100%;font-size:12px}
+#weeklyFullscreenArea:fullscreen .weekly-cell{height:auto;min-height:72px}
+#weeklyFullscreenArea:fullscreen .weekly-table-wrap{overflow-x:visible;border:0;padding:0}
 
 @media(min-width:650px){
   main{padding-top:25px}
