@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.39';
+const APP_VERSION = '1.40';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -401,9 +401,30 @@ function weeklyDayMuscles(day, cellMap, planMap, exerciseMap) {
   return [...parts];
 }
 
-// 课表格子完成状态（v1.39）：done=已完成（绿勾）/ missed=已过时间未完成（红叉）/ pending=未到时间
-// 关联课程的格子按「同日 + 同 planId」匹配已保存的训练；纯文字格子按当天是否有运动记录判断
-// v1.39 截止：上午 12:00，下午与晚上共用 23:59:59
+// v1.40：纯文字格子关键词精确匹配规则
+// 命中「模糊词」（如跑团）时不做精确匹配，仍按「当天有运动就算」的粗逻辑
+const WEEKLY_TEXT_VAGUE_WORDS = ['跑团'];
+function checkinNameOf(s) {
+  return [s.planName, s.checkin && s.checkin.name].filter(Boolean).join(' ');
+}
+const WEEKLY_TEXT_MATCH_RULES = [
+  { words: ['跑'], test: s => s.checkinType === 'run' },
+  { words: ['瑜伽'], test: s => checkinNameOf(s).includes('瑜伽') },
+  { words: ['游泳'], test: s => checkinNameOf(s).includes('游泳') },
+  { words: ['跳绳'], test: s => checkinNameOf(s).includes('跳绳') },
+  { words: ['骑行', '骑车'], test: s => /骑行|骑车/.test(checkinNameOf(s)) },
+  { words: ['爬楼'], test: s => checkinNameOf(s).includes('爬楼') }
+];
+function weeklyTextMatchRule(text) {
+  if (!text) return null;
+  if (WEEKLY_TEXT_VAGUE_WORDS.some(w => text.includes(w))) return null;
+  const rule = WEEKLY_TEXT_MATCH_RULES.find(r => r.words.some(w => text.includes(w)));
+  return rule ? rule.test : null;
+}
+
+// 课表格子完成状态（v1.40）：done=已完成（绿勾）/ missed=已过时间未完成（红叉）/ pending=未到时间
+// 关联课程的格子按「同日 + 同 planId」匹配已保存的训练；纯文字格子命中关键词则按打卡类型精确匹配，否则按当天是否有运动记录判断
+// 截止：上午 12:00，下午与晚上共用 23:59:59
 function weeklyCellDoneState(cell, dateStr, slotKey, sessions) {
   if (!cell || (!cell.planId && !cell.text)) return null;
   let daySessions;
@@ -415,7 +436,10 @@ function weeklyCellDoneState(cell, dateStr, slotKey, sessions) {
   } catch (_) { daySessions = []; }
   let done;
   if (cell.planId) done = daySessions.some(s => s.planId === cell.planId);
-  else done = daySessions.length > 0;
+  else {
+    const textRule = weeklyTextMatchRule(cell.text);
+    done = textRule ? daySessions.some(textRule) : daySessions.length > 0;
+  }
   if (done) return 'done';
   const slotEndHour = { morning: 12, afternoon: 24, evening: 24 }[slotKey] ?? 24;
   const deadline = slotEndHour >= 24
@@ -4056,28 +4080,45 @@ async function exportExerciseHistoryCsv(exerciseId) {
 
 // 调起系统分享面板，由用户选择任意 AI 助手；有附件时优先连附件一起分享
 // files 元素可为 Blob（默认图片名）或 { blob, name }（v1.39 支持 CSV 等自定义文件名）
+// v1.40：文件分享失败自动降级为纯文本分享，不再弹出「系统分享不可用」；文本分享也失败则复制内容兜底
 function shareText(text, title = 'FitLog 运动数据', files = []) {
-  if (navigator.share) {
-    const payload = { title, text: text || '' };
-    if (files.length && typeof File === 'function' && navigator.canShare) {
-      try {
-        const shareFiles = files.map((item, i) => {
-          const blob = item && item.blob ? item.blob : item;
-          const name = (item && item.name) || `fitlog-image-${i + 1}.jpg`;
-          return new File([blob], name, { type: blob.type || 'image/jpeg' });
-        });
-        if (navigator.canShare({ files: shareFiles })) payload.files = shareFiles;
-      } catch (_) {}
-    }
-    navigator.share(payload)
-      .then(() => showToast('已调起系统分享，可选择任意 AI 助手（附件已同时下载）'))
-      .catch(err => {
-        if (err && err.name === 'AbortError') showToast('已取消分享，数据已下载到手机');
-        else showToast('系统分享不可用，文件已下载，请手动发给 AI 助手');
-      });
+  const copyFallback = (tip) => {
+    copyText(text || '').then(ok => showToast(ok ? `${tip}内容已复制，请打开 AI 助手粘贴发送` : `${tip}请打开 AI 助手手动发送`));
+  };
+  if (!navigator.share) {
+    copyFallback('当前环境不支持系统分享，');
     return;
   }
-  showToast('文件已下载，请打开任意 AI 助手手动发送');
+  const base = { title, text: text || '' };
+  const doShare = (payload, withFiles) => {
+    navigator.share(payload)
+      .then(() => showToast(withFiles ? '已调起系统分享，CSV / 附件已随分享发出' : '已调起系统分享，可选择任意 AI 助手'))
+      .catch(err => {
+        if (err && err.name === 'AbortError') {
+          copyText(text || '');
+          showToast('已取消分享，数据已下载，内容已复制到剪贴板');
+          return;
+        }
+        if (withFiles) {
+          // 文件分享失败 → 自动降级为纯文本分享（CSV 内容本身就是文本，AI 可直接分析）
+          doShare(base, false);
+        } else {
+          copyFallback('系统分享暂不可用，');
+        }
+      });
+  };
+  let filePayload = null;
+  if (files.length && typeof File === 'function' && navigator.canShare) {
+    try {
+      const shareFiles = files.map((item, i) => {
+        const blob = item && item.blob ? item.blob : item;
+        const name = (item && item.name) || `fitlog-image-${i + 1}.jpg`;
+        return new File([blob], name, { type: blob.type || 'image/jpeg' });
+      });
+      if (navigator.canShare({ files: shareFiles })) filePayload = { ...base, files: shareFiles };
+    } catch (_) {}
+  }
+  doShare(filePayload || base, !!filePayload);
 }
 
 async function refreshCurrentPage() {
