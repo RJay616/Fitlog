@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.43-test5';
+const APP_VERSION = '1.43';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -677,7 +677,7 @@ function downloadWeeklyTemplate() {
 }
 
 // weekStart 传值时只导出并分享该周（历史课表用）
-// 测试5：当前周走预加载缓存，点击时零 await
+// 当前周走预加载缓存，点击时零 await
 function exportWeeklyCsv(weekStart = null) {
   if (!weekStart && csvShareCache.weekly) {
     const item = csvShareCache.weekly;
@@ -2423,7 +2423,7 @@ async function renderWeeklyTable() {
   const label = $('weeklyWeekLabel');
   if (label) label.innerHTML = `当前查看：<b>${weekLabel(weekStart, schedule.currentWeekStart)}</b>`;
   wrap.innerHTML = `<table class="weekly-table weekly-table-transpose">${head}<tbody>${WEEK_SLOTS.map(slotRow).join('')}${muscleRow}</tbody></table>`;
-  preloadWeeklyShare(); // 测试5：课表渲染后后台预生成，点导出时零 await
+  preloadWeeklyShare(); // 课表渲染后后台预生成，点导出时零 await
 }
 
 // 横屏查看（v1.39）：只把课表区域全屏，不动整个页面；再点一次或 Esc 退出
@@ -4019,11 +4019,11 @@ function exportCheckinImages(sessions) {
   return out;
 }
 
-// 同步分享：从预加载缓存取数据，零 await 直接调分享（测试5 核心路径）
+// 同步分享：从预加载缓存取数据，零 await 直接调分享（核心路径）
 function exportShareDataSync(range = 'all') {
   const item = csvShareCache.training[range];
   if (!item) {
-    showToast('[测试5] 数据准备中，请稍后再点一次');
+    showToast('数据准备中，请稍后再点一次');
     preloadTrainingShare();
     return;
   }
@@ -4093,7 +4093,7 @@ async function exportExerciseHistoryCsv(exerciseId) {
     () => downloadFile(csvFilename, csvBlob, 'text/csv;charset=utf-8'));
 }
 
-// ===== 测试5：预加载缓存——把 IndexedDB 异步读取提前到用户点击之前完成 =====
+// ===== 预加载缓存——把 IndexedDB 异步读取提前到用户点击之前完成 =====
 // 安卓要求 navigator.share 在用户手势的同步调用栈内执行，点击时不能再有 await
 const csvShareCache = { training: {}, weekly: null };
 
@@ -4127,7 +4127,7 @@ async function preloadWeeklyShare() {
 }
 
 // 调起系统分享面板，优先直接分享 CSV 等文件附件；若设备不支持分享该类型文件则自动降级为纯文本分享
-// 测试5：新增 downloads 回调——下载（a.click）放到 navigator.share 发出之后执行，
+// 新增 downloads 回调——下载（a.click）放到 navigator.share 发出之后执行，
 // 避免抢先消耗 Android 用户手势；Gemini 原有的「纯文件 payload + 多附件降级单附件」策略保留
 function shareText(text, title = 'FitLog 运动数据', files = [], downloads = null) {
   const runDownloads = () => {
@@ -4146,7 +4146,7 @@ function shareText(text, title = 'FitLog 运动数据', files = [], downloads = 
       shareFiles = files.map((item, i) => {
         const blob = item && item.blob ? item.blob : item;
         const name = (item && item.name) || `fitlog-file-${i + 1}.csv`;
-        // 测试5 关键修复：Android Web Share 对 text/csv 兼容性差（canShare 误判 true 但 share 被系统拒绝）
+        // 关键修复：Android Web Share 对 text/csv 兼容性差（canShare 误判 true 但 share 被系统拒绝）
         // Chrome 文档明确支持的「文本文档」是 text/plain；文件名仍保留 .csv，接收方按文件名识别即可
         const mime = /\.csv$/i.test(name) ? 'text/plain' : (blob.type || 'image/jpeg');
         return new File([blob], name, { type: mime });
@@ -4165,9 +4165,6 @@ function shareText(text, title = 'FitLog 运动数据', files = [], downloads = 
     } catch (_) {}
   }
 
-  // 探测提示：核心测试信息，安卓/iOS 对比用
-  showToast(`[测试5] canShare(files)=${canFiles}，附件 ${shareFiles.length} 个`);
-
   if (!navigator.share) {
     runDownloads();
     copyFallback('当前环境不支持系统分享，');
@@ -4177,14 +4174,13 @@ function shareText(text, title = 'FitLog 运动数据', files = [], downloads = 
   const payload = canFiles ? { title, files: shareFiles } : { title, text: text || '' };
   const p = navigator.share(payload);  // 必须先同步调用，抢在手势失效前
   runDownloads();                      // 分享已发出，此时下载不再影响手势
-  p.then(() => showToast(canFiles ? '[测试5] 文件分享已调起，请确认收到的是 CSV 文件' : '[测试5] 已调起文本分享（设备不支持文件直传）'))
+  p.then(() => showToast(canFiles ? '已调起系统分享，CSV 文件已随分享发出' : '设备不支持文件直传，已切换为文本分享'))
     .catch(err => {
       if (err && err.name === 'AbortError') {
         copyText(text || '');
-        showToast('[测试5] 已取消分享，CSV 文件已保存到下载目录');
+        showToast('已取消分享，CSV 文件已保存到下载目录');
       } else {
-        const errName = (err && err.name) || (typeof err === 'string' ? err : '未知错误');
-        copyFallback(`[测试5] 系统分享失败(${errName})，`);
+        copyFallback('系统分享未成功，');
       }
     });
 }
@@ -4546,7 +4542,7 @@ function bindEvents() {
   });
   $('btnExportShare').addEventListener('click', () => { preloadTrainingShare(); openDialog('shareDialog'); });
   $('quickExportShareBtn').addEventListener('click', () => { preloadTrainingShare(); openDialog('shareDialog'); });
-  // 测试5：点击处理函数同步，零 await，保证 navigator.share 在手势栈内
+  // 点击处理函数同步，零 await，保证 navigator.share 在手势栈内
   $('shareDialog').addEventListener('click', e => {
     const rangeBtn = e.target.closest('[data-share-range]');
     if (!rangeBtn) return;
