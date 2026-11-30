@@ -15,7 +15,7 @@
     <div class="brand"><div class="brand-mark">F</div><div><strong>FitLog</strong><small>我的私人运动教练</small></div></div>
     <div class="topbar-actions">
       <button id="helpBtn" class="help-btn" type="button" title="使用说明" aria-label="使用说明">?</button>
-      <span class="version-badge" id="appVersion">v1.35</span>
+      <span class="version-badge" id="appVersion">v1.37</span>
       <button id="installBtn" class="install-btn hidden" type="button">安装</button>
     </div>
   </header>
@@ -95,18 +95,30 @@
       <div class="page-heading">
         <div>
           <div class="eyebrow">WEEKLY SCHEDULE</div>
-          <h1>本周课表</h1>
-          <p>周一至周日，每天安排上午 / 下午 / 晚上三个时段。</p>
+          <h1>课表</h1>
+          <p>日期作列、上午 / 下午 / 晚上及部位作行；竖屏滑动，横屏看全一周。</p>
         </div>
-        <button id="editWeeklyBtn" class="primary-small">✎ 编辑</button>
+        <div class="weekly-nav">
+          <button type="button" class="small-btn" id="weeklyPrevBtn" title="上一周">‹</button>
+          <select id="weeklyWeekSelect" aria-label="选择周"></select>
+          <button type="button" class="small-btn" id="weeklyNextBtn" title="下一周">›</button>
+          <button type="button" class="small-btn" id="weeklyTodayBtn">本周</button>
+        </div>
+      </div>
+      <div class="weekly-toolbar">
+        <button type="button" class="small-btn" id="downloadWeeklyTemplateBtn">下载模板</button>
+        <button type="button" class="small-btn" id="importWeeklyBtn">导入课表</button>
+        <button type="button" class="small-btn" id="exportWeeklyBtn">导出并分享</button>
+        <button type="button" class="small-btn" id="weeklyHistoryBtn">历史课表</button>
+        <button type="button" class="primary-small" id="editWeeklyBtn">✎ 编辑</button>
       </div>
       <div class="info-card">
         <b>使用说明</b>
-        <p>每个格子可填写自己的安排（如“跑步 5km”），也可关联一个已有课程。点课程名可查看动作详情；表格右列自动汇总当天课程覆盖的训练部位。</p>
+        <p>每格可写文字或关联课程，点课程名看动作详情。可下载 CSV 模板在电脑/手机上编辑后导入；导出的 CSV 含全部动作详情，改完还能再导入。历史周按周起始日期保存。</p>
       </div>
       <div id="weeklyTableWrap" class="weekly-table-wrap"></div>
       <div class="dialog-actions" style="margin-top:12px">
-        <button type="button" class="small-btn" id="clearWeeklyBtn">清空本周课表</button>
+        <button type="button" class="small-btn danger-text" id="clearWeeklyBtn">清空当前周课表</button>
       </div>
     </section>
 
@@ -168,7 +180,7 @@
       </div>
       <div class="info-card">
         <b>版本信息</b>
-        <p>FitLog <span id="appVersionData">v1.35</span> · PWA · IndexedDB 本地存储</p>
+        <p>FitLog <span id="appVersionData">v1.37</span> · PWA · IndexedDB 本地存储</p>
         <p id="storageStatus">正在检查本地数据库……</p>
       </div>
     </section>
@@ -556,6 +568,45 @@
       <button type="button" class="small-btn danger-text" id="weeklyCellClearBtn">清除本格</button>
       <button type="button" class="primary-btn" id="weeklyCellSaveBtn">保存</button>
     </div>
+  </dialog>
+
+  <!-- 课表：导入 CSV -->
+  <dialog id="weeklyImportDialog" class="app-dialog">
+    <div class="dialog-head">
+      <h2>导入课表 CSV</h2>
+      <button type="button" class="icon-btn" data-close="weeklyImportDialog">×</button>
+    </div>
+    <div class="form-row">
+      <label>选择 CSV 文件<input id="weeklyImportFileDialog" type="file" accept=".csv,.txt,text/csv,text/plain"></label>
+    </div>
+    <div class="form-row">
+      <label>或直接粘贴 CSV 内容<textarea id="weeklyImportText" rows="8" placeholder="可先点「下载模板」，用记事本或表格软件编辑后，把内容粘贴到这里"></textarea></label>
+    </div>
+    <p class="hint">同名课程：可覆盖原课程（课程 ID 不变，已关联格子不断链），或新建并在名称后加日期。</p>
+    <div id="weeklyImportPreview" class="import-preview"></div>
+    <div class="form-row">
+      <label>遇到同名课程
+        <select id="weeklySameNameMode">
+          <option value="overwrite">覆盖同名课程</option>
+          <option value="rename">新建课程（名称后加日期）</option>
+        </select>
+      </label>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" class="small-btn" data-close="weeklyImportDialog">取消</button>
+      <button type="button" class="primary-btn" id="weeklyImportConfirmBtn" disabled>确认导入</button>
+    </div>
+  </dialog>
+
+  <!-- 课表：历史周 -->
+  <dialog id="weeklyHistoryDialog" class="app-dialog">
+    <div class="dialog-head">
+      <h2>历史课表</h2>
+      <button type="button" class="icon-btn" data-close="weeklyHistoryDialog">×</button>
+    </div>
+    <p class="hint">每周按周起始日期保存，点「查看」切换，点「删除」移除历史周（本周不可删）。</p>
+    <div id="weeklyHistoryList" class="history-list"></div>
+    <div class="dialog-actions"><button type="button" class="primary-btn" data-close="weeklyHistoryDialog">完成</button></div>
   </dialog>
 
   <!-- 课程预览：编辑中课程的组成与预计用时 -->

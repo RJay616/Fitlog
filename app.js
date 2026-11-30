@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.36';
+const APP_VERSION = '1.37';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -281,24 +281,106 @@ async function saveBodyStats({ height, weight, source = 'manual', recordedAt } =
   return record;
 }
 
-/* ===== 本周课表 ===== */
-const WEEKLY_META_KEY = 'weekly-schedule-v136';
+/* ===== 本周课表（v1.37：按周起始日期存储，支持历史） ===== */
+const WEEKLY_META_KEY = 'weekly-schedule-v136'; // key 保留，结构由 normalize 兼容升级
 const WEEK_DAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 const WEEK_SLOTS = [
   { key: 'morning', label: '上午' },
   { key: 'afternoon', label: '下午' },
   { key: 'evening', label: '晚上' }
 ];
+let weeklyViewWeekStart = null;
 
-// 课表数据：存 meta，结构 { cells: { '周一-morning': { text, planId } }, updatedAt }
+function isoDateLocal(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+function mondayOfDate(date = new Date()) {
+  const d = new Date(date);
+  const diff = (d.getDay() + 6) % 7;
+  d.setDate(d.getDate() - diff);
+  return isoDateLocal(d);
+}
+function addDaysToDate(dateStr, days) {
+  const d = new Date(`${dateStr}T00:00:00`);
+  d.setDate(d.getDate() + days);
+  return isoDateLocal(d);
+}
+function shortDate(dateStr) {
+  return `${Number(dateStr.slice(5, 7))}/${Number(dateStr.slice(8, 10))}`;
+}
+function weekLabel(weekStart, currentWeekStart) {
+  const end = addDaysToDate(weekStart, 6);
+  return `${shortDate(weekStart)}–${shortDate(end)}（${weekStart === currentWeekStart ? '本周' : '历史'}）`;
+}
+function weekDates(weekStart) {
+  return WEEK_DAYS.map((day, i) => ({ day, date: addDaysToDate(weekStart, i) }));
+}
+
+// 新结构：{ weeks: { 'YYYY-MM-DD': { cells, updatedAt } }, currentWeekStart }
+// 老结构：{ cells, updatedAt } 自动归到 updatedAt 所在周
+function normalizeWeeklySchedule(raw) {
+  if (!raw || typeof raw !== 'object') return { weeks: {}, currentWeekStart: mondayOfDate() };
+  if (raw.weeks && typeof raw.weeks === 'object') {
+    const weeks = {};
+    Object.entries(raw.weeks).forEach(([key, val]) => {
+      if (/^\d{4}-\d{2}-\d{2}$/.test(key) && val && typeof val.cells === 'object') {
+        weeks[key] = { cells: { ...val.cells }, updatedAt: val.updatedAt || null };
+      }
+    });
+    const current = /^\d{4}-\d{2}-\d{2}$/.test(raw.currentWeekStart || '') ? raw.currentWeekStart : mondayOfDate();
+    return { weeks, currentWeekStart: current };
+  }
+  if (raw.cells && typeof raw.cells === 'object') {
+    const ws = mondayOfDate(raw.updatedAt ? new Date(raw.updatedAt) : new Date());
+    return { weeks: { [ws]: { cells: { ...raw.cells }, updatedAt: raw.updatedAt || null } }, currentWeekStart: ws };
+  }
+  return { weeks: {}, currentWeekStart: mondayOfDate() };
+}
+
 async function getWeeklySchedule() {
   const list = await getAll('meta');
   const found = list.find(m => m.key === WEEKLY_META_KEY);
-  return found?.value?.cells ? found.value : { cells: {}, updatedAt: null };
+  return normalizeWeeklySchedule(found?.value);
 }
 
 async function saveWeeklySchedule(schedule) {
-  await put('meta', { key: WEEKLY_META_KEY, value: { cells: schedule.cells || {}, updatedAt: nowIso() } });
+  const norm = normalizeWeeklySchedule(schedule);
+  await put('meta', {
+    key: WEEKLY_META_KEY,
+    value: { weeks: norm.weeks, currentWeekStart: norm.currentWeekStart, updatedAt: nowIso() }
+  });
+}
+
+async function ensureWeeklyViewWeek() {
+  const schedule = await getWeeklySchedule();
+  const current = schedule.currentWeekStart || mondayOfDate();
+  if (!weeklyViewWeekStart) weeklyViewWeekStart = current;
+  else if (!schedule.weeks[weeklyViewWeekStart] && weeklyViewWeekStart !== current) weeklyViewWeekStart = current;
+  return weeklyViewWeekStart;
+}
+
+async function getWeekCells(weekStart) {
+  const schedule = await getWeeklySchedule();
+  return schedule.weeks[weekStart]?.cells || {};
+}
+
+async function saveWeekCells(weekStart, cells, setCurrent = false) {
+  const schedule = await getWeeklySchedule();
+  schedule.weeks[weekStart] = { cells: { ...cells }, updatedAt: nowIso() };
+  if (setCurrent) schedule.currentWeekStart = weekStart;
+  await saveWeeklySchedule(schedule);
+}
+
+async function switchWeeklyWeek(weekStart, createIfMissing = false) {
+  if (createIfMissing) {
+    const schedule = await getWeeklySchedule();
+    if (!schedule.weeks[weekStart]) {
+      schedule.weeks[weekStart] = { cells: {}, updatedAt: nowIso() };
+      await saveWeeklySchedule(schedule);
+    }
+  }
+  weeklyViewWeekStart = weekStart;
+  await renderWeeklyTable();
 }
 
 const weeklyCellKey = (day, slot) => `${day}-${slot}`;
@@ -317,6 +399,370 @@ function weeklyDayMuscles(day, cellMap, planMap, exerciseMap) {
     }
   }
   return [...parts];
+}
+
+/* ===== 课表 CSV 模板 / 导入 / 导出（v1.37） ===== */
+const WEEKLY_CSV_TAG = 'FITLOG课表v1';
+const WEEKLY_COURSE_HEADER = ['课程名', '动作名', '部位', '组数', '每组目标', '目标单位', '组间休息秒', '节奏'];
+const WEEKLY_CELL_HEADER = ['周起始日期', '星期', '时段', '格子文字', '关联课程名'];
+let weeklyImportParsed = null;
+
+function csvNum(value, fallback, min, max) {
+  const n = parseInt(String(value ?? '').trim(), 10);
+  return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+}
+function slotKeyFromLabel(raw) {
+  const s = String(raw || '').trim();
+  if (['上午', '早', '早上', 'morning', 'AM', 'am'].includes(s)) return 'morning';
+  if (['下午', '中午', '午', 'afternoon', 'PM', 'pm'].includes(s)) return 'afternoon';
+  if (['晚上', '晚', '夜间', 'evening', 'night'].includes(s)) return 'evening';
+  if (WEEK_SLOTS.some(slot => slot.key === s)) return s;
+  return '';
+}
+function unitToType(unit) {
+  const s = String(unit || '').trim();
+  if (s === '秒') return 'time';
+  if (s === '每侧' || s === '每侧次' || s === '侧') return 'side';
+  if (s === '负重型' || s === 'kg') return 'weight';
+  return 'reps';
+}
+function typeToUnit(type) {
+  if (type === 'time') return '秒';
+  if (type === 'side') return '每侧';
+  return '次';
+}
+function tempoToString(phases) {
+  return (phases || []).map(p => `${p.label || ''}${p.seconds || ''}`).join('');
+}
+function defaultTempoForType(type) {
+  if (type === 'time') return [beat('稳', 4, 'h'), beat('吸', 3, 'i'), beat('呼', 3, 'e')];
+  if (type === 'side') return [beat('起', 2, 'e'), beat('停', 1, 'h'), beat('放', 2, 'i')];
+  return [beat('下', 3, 'i'), beat('停', 1, 'h'), beat('起', 2, 'e')];
+}
+function parseTempo(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return null;
+  const parts = [];
+  const re = /([^\d,，;；]+)(\d+)/g;
+  let m;
+  while ((m = re.exec(text))) {
+    const label = m[1].replace(/^慢/, '').replace(/秒$/, '').trim();
+    if (!label) continue;
+    parts.push({ label, seconds: csvNum(m[2], 3, 1, 60) });
+  }
+  if (!parts.length) return null;
+  return parts.map((p, i) => {
+    const label = p.label;
+    const next = parts[i + 1]?.label || '';
+    const pos = i + 1;
+    const total = parts.length;
+    let tone;
+    if (/吸/.test(label)) tone = 'i';
+    else if (/呼/.test(label)) tone = 'e';
+    else if (/停|稳|保持|顶峰|静止|撑住/.test(label)) tone = 'h';
+    else if (label === '收' && /放/.test(next)) tone = 'e';
+    else if (/推|拉|夹|顶|撑|起|举|踮|踢|开|展|抬|卷|迈|出|上|收/.test(label)) tone = 'e';
+    else if (/下|放|落|回|降|伏|俯|蹲|合|收/.test(label)) tone = 'i';
+    else tone = pos === 1 ? 'i' : (pos === total ? 'e' : 'h');
+    return beat(label, p.seconds, tone);
+  });
+}
+
+function parseCsvText(text) {
+  const src = String(text || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  const rows = [];
+  let row = [], field = '', inQuotes = false;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (src[i + 1] === '"') { field += '"'; i++; }
+        else inQuotes = false;
+      } else field += ch;
+      continue;
+    }
+    if (ch === '"') { inQuotes = true; continue; }
+    if (ch === ',') { row.push(field); field = ''; continue; }
+    if (ch === '\n') { row.push(field); rows.push(row); row = []; field = ''; continue; }
+    field += ch;
+  }
+  row.push(field);
+  rows.push(row);
+  return rows;
+}
+
+function parseWeeklyCsv(text) {
+  const rows = parseCsvText(text);
+  let section = '';
+  const courses = [], cells = [], weeks = new Set();
+  for (const raw of rows) {
+    const r = raw.map(c => String(c ?? '').trim());
+    if (!r.some(Boolean)) continue;
+    const first = r[0];
+    if (first.startsWith('#') || first === WEEKLY_CSV_TAG) continue;
+    if (/^\[.*\]$/.test(first)) {
+      if (first.includes('课程库')) section = 'course';
+      else if (first.includes('周课表')) section = 'cell';
+      else section = '';
+      continue;
+    }
+    if (first === '课程名' || first === '周起始日期') continue;
+    if (section === 'course') {
+      const [name, action, muscle, sets, target, unit, rest, tempo] = r;
+      if (!name || !action) continue;
+      courses.push({
+        name, action, muscle: muscle || '其他',
+        sets: csvNum(sets, 3, 1, 20),
+        target: csvNum(target, 12, 1, 999),
+        unit: unit || '次',
+        rest: csvNum(rest, 40, 0, 600),
+        tempo: tempo || ''
+      });
+    } else if (section === 'cell') {
+      const [weekStartRaw, day, slotRaw, cellText, planName] = r;
+      const slot = slotKeyFromLabel(slotRaw);
+      if (!WEEK_DAYS.includes(day) || !slot) continue;
+      let ws = String(weekStartRaw || '').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(ws)) {
+        const d = new Date(ws);
+        ws = Number.isNaN(d.getTime()) ? mondayOfDate() : mondayOfDate(d);
+      }
+      weeks.add(ws);
+      cells.push({ weekStart: ws, day, slot, text: cellText || '', planName: planName || '' });
+    }
+  }
+  return { courses, cells, weeks: [...weeks].sort() };
+}
+
+function groupRows(rows, keyFn) {
+  const map = new Map();
+  for (const row of rows) {
+    const key = keyFn(row);
+    if (!map.has(key)) map.set(key, []);
+    map.get(key).push(row);
+  }
+  return map;
+}
+
+function buildWeeklyTemplateCsv() {
+  const ws = mondayOfDate();
+  const rows = [
+    [WEEKLY_CSV_TAG],
+    ['# 用法：在【课程库】按行写动作，课程名相同的行会合成一套课程；节奏可留空，如 下3停1起2。'],
+    ['# 【周课表】每个格子写 星期/时段/文字/关联课程名；周起始日期填周一。改完保存为 CSV UTF-8 再导入。'],
+    ['[课程库]'],
+    WEEKLY_COURSE_HEADER,
+    ['周一胸腹臂', '上斜俯卧撑', '胸', 3, 12, '次', 60, '下3停1起2'],
+    ['周一胸腹臂', '弹力带弯举', '手臂', 3, 15, '次', 60, '起2放3'],
+    ['周一胸腹臂', '卷腹', '腰腹', 3, 15, '次', 60, '卷2停1落2'],
+    ['跑步热身', '开合步', '全身', 1, 20, '次', 15, '开1合1停1'],
+    ['[周课表]'],
+    WEEKLY_CELL_HEADER,
+    [ws, '周一', '下午', '胸腹手臂 + 凯格尔', '周一胸腹臂'],
+    [ws, '周一', '晚上', '凯格尔收缩', ''],
+    [ws, '周三', '上午', '跑团活动，轻松跑', '']
+  ];
+  return csvSerialize(rows, true);
+}
+
+async function buildWeeklyCsvState() {
+  const plans = await getAll('plans');
+  const exercises = await getAll('exercises');
+  const planMap = new Map(plans.map(p => [p.id, p]));
+  const exMap = new Map(exercises.map(e => [e.id, e]));
+  const schedule = await getWeeklySchedule();
+  const rows = [
+    [WEEKLY_CSV_TAG],
+    ['# 本文件可直接修改后重新导入 FitLog；课程名相同的行会合成一套课程。'],
+    ['[课程库]'],
+    WEEKLY_COURSE_HEADER
+  ];
+  for (const plan of [...plans].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))) {
+    for (const item of plan.items || []) {
+      const ex = exMap.get(item.exerciseId);
+      if (!ex) continue;
+      rows.push([
+        plan.name, ex.name, ex.muscle || '其他',
+        item.sets ?? 3, item.target ?? 12, typeToUnit(ex.type),
+        item.restSeconds ?? 40, tempoToString(ex.tempoPhases)
+      ]);
+    }
+  }
+  rows.push(['[周课表]'], WEEKLY_CELL_HEADER);
+  const weekStarts = [...new Set([...Object.keys(schedule.weeks), schedule.currentWeekStart])].sort();
+  for (const ws of weekStarts) {
+    const cells = schedule.weeks[ws]?.cells || {};
+    for (const day of WEEK_DAYS) {
+      for (const slot of WEEK_SLOTS) {
+        const cell = cells[weeklyCellKey(day, slot.key)];
+        if (!cell || (!cell.text && !cell.planId)) continue;
+        rows.push([
+          ws, day, slot.label, cell.text || '',
+          cell.planId ? (planMap.get(cell.planId)?.name || '') : ''
+        ]);
+      }
+    }
+  }
+  return csvSerialize(rows, true);
+}
+
+function downloadWeeklyTemplate() {
+  downloadFile(`fitlog-课表模板-${mondayOfDate()}.csv`, buildWeeklyTemplateCsv(), 'text/csv;charset=utf-8');
+  showToast('模板已下载，编辑后可在「导入课表」里导入');
+}
+
+async function exportWeeklyCsv() {
+  const text = await buildWeeklyCsvState();
+  const name = `fitlog-课表-${mondayOfDate()}.csv`;
+  downloadFile(name, text, 'text/csv;charset=utf-8');
+  try {
+    if (navigator.share && navigator.canShare && typeof File === 'function') {
+      const file = new File([text], name, { type: 'text/csv;charset=utf-8' });
+      if (navigator.canShare({ files: [file] })) {
+        await navigator.share({ title: 'FitLog 课表（含动作详情）', files: [file] });
+        showToast('课表 CSV 已下载并调起系统分享');
+        return;
+      }
+    }
+  } catch (error) {
+    if (error && error.name === 'AbortError') { showToast('已取消分享，CSV 已下载'); return; }
+  }
+  const copied = await copyText(text);
+  showToast(copied ? '课表 CSV 已下载并复制，正在调起文本分享…' : '课表 CSV 已下载，复制受限请在分享面板中手动选择');
+  shareText(text, 'FitLog 课表（含动作详情）');
+}
+
+async function previewWeeklyImport() {
+  const input = $('weeklyImportText');
+  const box = $('weeklyImportPreview');
+  const btn = $('weeklyImportConfirmBtn');
+  if (!input || !box || !btn) return;
+  const parsed = parseWeeklyCsv(input.value);
+  weeklyImportParsed = parsed;
+  const any = parsed.courses.length || parsed.cells.length;
+  btn.disabled = !any;
+  if (!any) {
+    box.innerHTML = '<p class="muted">没有识别到课程或课表格子。请先下载模板，按格式填写后再导入。</p>';
+    return;
+  }
+  const plans = await getAll('plans');
+  const exercises = await getAll('exercises');
+  const exNames = new Set(exercises.map(e => e.name));
+  const names = [...new Set(parsed.courses.map(c => c.name))];
+  const actions = [...new Set(parsed.courses.map(c => c.action))];
+  const sameNames = names.filter(n => plans.some(p => p.name === n));
+  const newActionCount = actions.filter(n => !exNames.has(n)).length;
+  const cellCount = parsed.cells.filter(c => c.text || c.planName).length;
+  box.innerHTML = `
+    <div class="import-preview">
+      <div><b>课程</b><span>${names.length} 套 / ${parsed.courses.length} 条动作</span></div>
+      <div><b>新动作</b><span>${newActionCount} 个（缺的按原名自建）</span></div>
+      <div><b>课表</b><span>${parsed.weeks.length} 周 / ${cellCount} 个格子</span></div>
+      <div><b>同名课程</b><span>${sameNames.length ? sameNames.map(escapeHtml).join('、') : '无'}</span></div>
+    </div>`;
+}
+
+async function applyWeeklyImport() {
+  const mode = $('weeklySameNameMode')?.value || 'overwrite';
+  const parsed = weeklyImportParsed || parseWeeklyCsv($('weeklyImportText')?.value || '');
+  if (!parsed.courses.length && !parsed.cells.length) { showToast('没有可导入的内容'); return; }
+  const exercises = await getAll('exercises');
+  const plans = await getAll('plans');
+  const exByName = new Map(exercises.map(e => [e.name, e]));
+  const planByName = new Map(plans.map(p => [p.name, p]));
+  const dateSuffix = (parsed.weeks[0] || mondayOfDate()).replace(/-/g, '');
+
+  const actionRows = new Map();
+  for (const row of parsed.courses) if (!actionRows.has(row.action)) actionRows.set(row.action, row);
+  let newActionCount = 0;
+  for (const [name, row] of actionRows) {
+    if (exByName.has(name)) continue;
+    const type = unitToType(row.unit);
+    const ex = {
+      id: makeId(), name, muscle: row.muscle || '其他', type,
+      leftRight: type === 'side', notes: '', cue: '', prepSeconds: 15,
+      defaultTarget: { sets: row.sets, target: row.target, weight: 0, restSeconds: row.rest },
+      tempoPhases: parseTempo(row.tempo) || defaultTempoForType(type),
+      videoUrl: '', videoBlob: null, pureVideo: false,
+      createdAt: nowIso(), builtIn: false
+    };
+    await put('exercises', ex);
+    exByName.set(name, ex);
+    newActionCount++;
+  }
+
+  const nameToPlanId = new Map();
+  let planCount = 0;
+  const courseGroups = groupRows(parsed.courses, c => c.name);
+  for (const [originalName, rows] of courseGroups) {
+    let target = planByName.get(originalName);
+    let finalName = originalName;
+    if (target && mode === 'rename') {
+      finalName = `${originalName}${dateSuffix}`;
+      let n = 1;
+      while (planByName.has(finalName)) { finalName = `${originalName}${dateSuffix}-${++n}`; }
+      target = null;
+    }
+    const items = rows.map(row => {
+      const ex = exByName.get(row.action);
+      return ex ? { exerciseId: ex.id, sets: row.sets, target: row.target, restSeconds: row.rest } : null;
+    }).filter(Boolean);
+    if (!items.length) continue;
+    const record = {
+      id: target?.id || makeId(),
+      name: finalName,
+      items,
+      createdAt: target?.createdAt || nowIso(),
+      updatedAt: nowIso(),
+      source: 'import'
+    };
+    await put('plans', record);
+    planByName.set(finalName, record);
+    nameToPlanId.set(originalName, record.id);
+    if (finalName !== originalName) nameToPlanId.set(finalName, record.id);
+    planCount++;
+  }
+
+  const schedule = await getWeeklySchedule();
+  for (const [ws, rows] of groupRows(parsed.cells, c => c.weekStart)) {
+    const cells = {};
+    for (const row of rows) {
+      const planId = row.planName
+        ? (nameToPlanId.get(row.planName) || planByName.get(row.planName)?.id || '')
+        : '';
+      if (row.text || planId) cells[weeklyCellKey(row.day, row.slot)] = { text: row.text, planId };
+    }
+    schedule.weeks[ws] = { cells, updatedAt: nowIso() };
+  }
+  if (parsed.weeks.length) {
+    const preferred = parsed.weeks.includes(schedule.currentWeekStart)
+      ? schedule.currentWeekStart
+      : parsed.weeks[parsed.weeks.length - 1];
+    schedule.currentWeekStart = preferred;
+    weeklyViewWeekStart = preferred;
+  }
+  await saveWeeklySchedule(schedule);
+  closeDialog('weeklyImportDialog');
+  await renderWeeklyTable();
+  showToast(`导入完成：${planCount} 套课程、${newActionCount} 个新动作、${parsed.weeks.length} 周课表`);
+}
+
+async function renderWeeklyHistory() {
+  const box = $('weeklyHistoryList');
+  if (!box) return;
+  const schedule = await getWeeklySchedule();
+  const all = [...new Set([...Object.keys(schedule.weeks), schedule.currentWeekStart])].sort().reverse();
+  box.innerHTML = all.map(ws => {
+    const count = Object.values(schedule.weeks[ws]?.cells || {}).filter(c => c && (c.text || c.planId)).length;
+    const isCurrent = ws === schedule.currentWeekStart;
+    return `<div class="history-week-row">
+      <div><b>${weekLabel(ws, schedule.currentWeekStart)}</b><small>${ws} · ${count} 个格子</small></div>
+      <div class="dialog-actions" style="margin:0">
+        <button type="button" class="small-btn" data-history-view="${ws}">查看</button>
+        ${isCurrent ? '' : `<button type="button" class="small-btn danger-text" data-history-delete="${ws}">删除</button>`}
+      </div>
+    </div>`;
+  }).join('');
 }
 
 /* ===== 心情 / 训练状态记录 ===== */
@@ -1784,48 +2230,69 @@ async function renderPlans() {
     : '<div class="list-card empty-state">还没有训练课程。点击右上角新建第一套课程。</div>';
 }
 
-/* ===== 本周课表渲染与编辑 ===== */
+/* ===== 本周课表渲染与编辑（v1.37 转置视图） ===== */
 async function renderWeeklyTable() {
   const wrap = $('weeklyTableWrap');
   if (!wrap) return;
+  const weekStart = await ensureWeeklyViewWeek();
   const schedule = await getWeeklySchedule();
-  const cellMap = schedule.cells;
+  const cellMap = schedule.weeks[weekStart]?.cells || {};
   const plans = await getAll('plans');
   const planMap = new Map(plans.map(p => [p.id, p]));
   const exercises = await getAll('exercises');
   const exerciseMap = new Map(exercises.map(e => [e.id, e]));
 
-  const head = `<thead><tr><th>日期</th><th>上午</th><th>下午</th><th>晚上</th><th>部位</th></tr></thead>`;
-  const body = WEEK_DAYS.map(day => {
-    const cells = WEEK_SLOTS.map(slot => {
-      const cell = cellMap[weeklyCellKey(day, slot.key)];
+  const allWeeks = [...new Set([...Object.keys(schedule.weeks), schedule.currentWeekStart, weekStart])].sort().reverse();
+  const select = $('weeklyWeekSelect');
+  if (select) {
+    select.innerHTML = allWeeks.map(ws =>
+      `<option value="${ws}" ${ws === weekStart ? 'selected' : ''}>${weekLabel(ws, schedule.currentWeekStart)} · ${ws}</option>`).join('');
+  }
+
+  const dates = weekDates(weekStart);
+  const head = `<thead><tr><th class="weekly-row-head">时间 / 部位</th>${
+    dates.map(d => `<th class="weekly-date-head"><span>${d.day}</span><small>${shortDate(d.date)}</small></th>`).join('')
+  }</tr></thead>`;
+
+  const slotRow = slot => {
+    const tds = dates.map(d => {
+      const cell = cellMap[weeklyCellKey(d.day, slot.key)];
       const text = cell?.text ? `<span class="weekly-cell-text">${escapeHtml(cell.text)}</span>` : '';
       const plan = cell?.planId ? planMap.get(cell.planId) : null;
       const planHtml = plan
         ? `<button type="button" class="weekly-plan-link" data-weekly-view-plan="${escapeHtml(plan.id)}">${escapeHtml(plan.name)} ›</button>`
         : (cell?.planId ? '<span class="weekly-cell-text muted">课程已删除</span>' : '');
+      const attr = `${d.day}|${slot.key}`;
       const inner = (text || planHtml)
-        ? `${text}${planHtml}<button type="button" class="weekly-edit-cell" data-weekly-cell="${escapeHtml(day)}|${slot.key}" title="编辑">✎</button>`
-        : `<button type="button" class="weekly-empty-cell" data-weekly-cell="${escapeHtml(day)}|${slot.key}">＋ 添加</button>`;
+        ? `${text}${planHtml}<button type="button" class="weekly-edit-cell" data-weekly-cell="${escapeHtml(attr)}" title="编辑">✎</button>`
+        : `<button type="button" class="weekly-empty-cell" data-weekly-cell="${escapeHtml(attr)}">＋ 添加</button>`;
       return `<td class="weekly-cell">${inner}</td>`;
     }).join('');
-    const muscles = weeklyDayMuscles(day, cellMap, planMap, exerciseMap);
-    const muscleHtml = muscles.length
+    return `<tr><th class="weekly-row-head">${slot.label}</th>${tds}</tr>`;
+  };
+
+  const muscleRow = `<tr><th class="weekly-row-head">部位</th>${dates.map(d => {
+    const muscles = weeklyDayMuscles(d.day, cellMap, planMap, exerciseMap);
+    const html = muscles.length
       ? muscles.map(m => `<span class="weekly-muscle-tag">${escapeHtml(m)}</span>`).join('')
       : '<span class="muted">—</span>';
-    return `<tr><td class="weekly-day">${day}</td>${cells}<td class="weekly-muscles">${muscleHtml}</td></tr>`;
-  }).join('');
-  wrap.innerHTML = `<table class="weekly-table">${head}<tbody>${body}</tbody></table>`;
+    return `<td class="weekly-muscles">${html}</td>`;
+  }).join('')}</tr>`;
+
+  wrap.innerHTML = `
+    <div class="weekly-week-label">当前查看：<b>${weekLabel(weekStart, schedule.currentWeekStart)}</b> · ${weekStart}<br><small>竖屏左右滑动、首列固定；横屏可看全 7 天。</small></div>
+    <table class="weekly-table weekly-table-transpose">${head}<tbody>${WEEK_SLOTS.map(slotRow).join('')}${muscleRow}</tbody></table>`;
 }
 
 let weeklyEditingCell = null;
 
 async function openWeeklyCellEditor(day, slot) {
   weeklyEditingCell = { day, slot };
+  const weekStart = await ensureWeeklyViewWeek();
   const schedule = await getWeeklySchedule();
-  const cell = schedule.cells[weeklyCellKey(day, slot)] || {};
+  const cell = schedule.weeks[weekStart]?.cells[weeklyCellKey(day, slot)] || {};
   const slotLabel = WEEK_SLOTS.find(s => s.key === slot)?.label || slot;
-  $('weeklyCellTitle').textContent = `${day} · ${slotLabel}`;
+  $('weeklyCellTitle').textContent = `${weekLabel(weekStart, schedule.currentWeekStart)} · ${day} · ${slotLabel}`;
   $('weeklyCellText').value = cell.text || '';
   const select = $('weeklyCellPlan');
   const plans = (await getAll('plans')).sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
@@ -1837,13 +2304,15 @@ async function openWeeklyCellEditor(day, slot) {
 
 async function saveWeeklyCell() {
   if (!weeklyEditingCell) return;
+  const weekStart = await ensureWeeklyViewWeek();
   const schedule = await getWeeklySchedule();
+  const cells = { ...(schedule.weeks[weekStart]?.cells || {}) };
   const text = ($('weeklyCellText').value || '').trim();
   const planId = $('weeklyCellPlan').value || '';
   const key = weeklyCellKey(weeklyEditingCell.day, weeklyEditingCell.slot);
-  if (text || planId) schedule.cells[key] = { text, planId };
-  else delete schedule.cells[key];
-  await saveWeeklySchedule(schedule);
+  if (text || planId) cells[key] = { text, planId };
+  else delete cells[key];
+  await saveWeekCells(weekStart, cells);
   closeDialog('weeklyCellDialog');
   weeklyEditingCell = null;
   await renderWeeklyTable();
@@ -1852,9 +2321,11 @@ async function saveWeeklyCell() {
 
 async function clearWeeklyCell() {
   if (!weeklyEditingCell) return;
+  const weekStart = await ensureWeeklyViewWeek();
   const schedule = await getWeeklySchedule();
-  delete schedule.cells[weeklyCellKey(weeklyEditingCell.day, weeklyEditingCell.slot)];
-  await saveWeeklySchedule(schedule);
+  const cells = { ...(schedule.weeks[weekStart]?.cells || {}) };
+  delete cells[weeklyCellKey(weeklyEditingCell.day, weeklyEditingCell.slot)];
+  await saveWeekCells(weekStart, cells);
   closeDialog('weeklyCellDialog');
   weeklyEditingCell = null;
   await renderWeeklyTable();
@@ -3271,7 +3742,10 @@ async function importJson(file) {
     for (const item of parsed.sessions) if (item && item.id) await put('sessions', item);
     for (const item of parsed.bodyStats || []) if (item && item.id) await put('bodyStats', item);
     for (const item of parsed.moodNotes || []) if (item && item.id) await put('moodNotes', item);
-    if (parsed.weeklySchedule && parsed.weeklySchedule.cells) await saveWeeklySchedule(parsed.weeklySchedule);
+    if (parsed.weeklySchedule && (parsed.weeklySchedule.weeks || parsed.weeklySchedule.cells)) {
+      await saveWeeklySchedule(parsed.weeklySchedule);
+      weeklyViewWeekStart = null;
+    }
     showToast('备份恢复成功');
     await refreshCurrentPage();
   } catch (error) {
@@ -3545,11 +4019,57 @@ function bindEvents() {
   });
   $('weeklyCellSaveBtn').addEventListener('click', saveWeeklyCell);
   $('weeklyCellClearBtn').addEventListener('click', clearWeeklyCell);
+
+  $('weeklyWeekSelect').addEventListener('change', async event => {
+    await switchWeeklyWeek(event.target.value);
+  });
+  $('weeklyPrevBtn').addEventListener('click', async () => {
+    const ws = await ensureWeeklyViewWeek();
+    await switchWeeklyWeek(addDaysToDate(ws, -7), true);
+  });
+  $('weeklyNextBtn').addEventListener('click', async () => {
+    const ws = await ensureWeeklyViewWeek();
+    await switchWeeklyWeek(addDaysToDate(ws, 7), true);
+  });
+  $('weeklyTodayBtn').addEventListener('click', async () => {
+    const schedule = await getWeeklySchedule();
+    await switchWeeklyWeek(schedule.currentWeekStart || mondayOfDate());
+  });
+  $('weeklyHistoryBtn').addEventListener('click', async () => {
+    openDialog('weeklyHistoryDialog');
+    await renderWeeklyHistory();
+  });
+  $('downloadWeeklyTemplateBtn').addEventListener('click', downloadWeeklyTemplate);
+  $('importWeeklyBtn').addEventListener('click', () => {
+    $('weeklyImportText').value = '';
+    $('weeklyImportFileDialog').value = '';
+    weeklyImportParsed = null;
+    $('weeklyImportPreview').innerHTML = '<p class="muted">请选择文件或粘贴内容后预览。</p>';
+    $('weeklyImportConfirmBtn').disabled = true;
+    openDialog('weeklyImportDialog');
+  });
+  $('weeklyImportFileDialog').addEventListener('change', async event => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      $('weeklyImportText').value = text;
+      await previewWeeklyImport();
+      showToast(`已读取 ${file.name}，请确认预览后导入`);
+    } catch (error) {
+      showToast(`读取文件失败：${error.message}`);
+    }
+  });
+  $('weeklyImportText').addEventListener('input', () => { previewWeeklyImport(); });
+  $('weeklyImportConfirmBtn').addEventListener('click', applyWeeklyImport);
+  $('exportWeeklyBtn').addEventListener('click', exportWeeklyCsv);
+
   $('clearWeeklyBtn').addEventListener('click', async () => {
-    if (!confirm('确定清空本周课表的所有安排吗？')) return;
-    await saveWeeklySchedule({ cells: {} });
+    const ws = await ensureWeeklyViewWeek();
+    if (!confirm(`确定清空 ${ws} 这一周的所有安排吗？历史其他周不受影响。`)) return;
+    await saveWeekCells(ws, {});
     await renderWeeklyTable();
-    showToast('本周课表已清空');
+    showToast('当前周课表已清空');
   });
 
   // 课程事件
@@ -3800,6 +4320,24 @@ function bindEvents() {
         await renderExercises();
         showToast('动作已删除');
       }
+    }
+    if (target.dataset.historyView) {
+      weeklyViewWeekStart = target.dataset.historyView;
+      closeDialog('weeklyHistoryDialog');
+      await renderWeeklyTable();
+      return;
+    }
+    if (target.dataset.historyDelete) {
+      const ws = target.dataset.historyDelete;
+      if (!confirm(`确定删除 ${ws} 这一周的历史课表吗？删除后无法恢复。`)) return;
+      const schedule = await getWeeklySchedule();
+      delete schedule.weeks[ws];
+      if (weeklyViewWeekStart === ws) weeklyViewWeekStart = schedule.currentWeekStart;
+      await saveWeeklySchedule(schedule);
+      await renderWeeklyHistory();
+      await renderWeeklyTable();
+      showToast('历史周已删除');
+      return;
     }
     if (target.dataset.viewPlan) showPlanDetail(target.dataset.viewPlan);
     if (target.dataset.weeklyViewPlan) { showPlanDetail(target.dataset.weeklyViewPlan); return; }

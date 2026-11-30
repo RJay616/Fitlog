@@ -347,14 +347,20 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
 .cache-row em{display:block;font-style:normal;color:var(--muted);font-size:11px;margin-top:3px}
 .cache-actions{display:flex;gap:8px;margin-top:10px}
 
-/* 本周课表 */
+/* 本周课表（v1.37 转置视图） */
+.weekly-nav{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.weekly-nav select{max-width:210px;font-size:12px;padding:6px}
+.weekly-toolbar{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}
+.weekly-week-label{font-size:11px;color:var(--muted);margin:2px 0 8px;line-height:1.5}
+.weekly-week-label b{color:var(--ink)}
 .weekly-table-wrap{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:8px}
-.weekly-table{width:100%;border-collapse:collapse;table-layout:fixed;min-width:560px;font-size:11px}
-.weekly-table th,.weekly-table td{border:1px solid var(--line);padding:7px 5px;vertical-align:top;text-align:left}
+.weekly-table{width:100%;border-collapse:collapse;table-layout:fixed;min-width:880px;font-size:11px}
+.weekly-table th,.weekly-table td{border:1px solid var(--line);padding:6px 4px;vertical-align:top;text-align:left}
 .weekly-table th{background:#eef4fb;color:#2b4a6b;font-weight:700;text-align:center;white-space:nowrap}
-.weekly-table th:first-child,.weekly-table th:last-child{width:74px}
-.weekly-day{font-weight:700;color:var(--ink);white-space:nowrap;text-align:center;vertical-align:middle}
-.weekly-cell{height:64px;line-height:1.5}
+.weekly-table-transpose .weekly-row-head{position:sticky;left:0;z-index:2;background:#eef4fb;width:64px;min-width:64px;max-width:64px;text-align:center;vertical-align:middle}
+.weekly-date-head{min-width:112px;line-height:1.35}
+.weekly-date-head small{display:block;font-size:10px;font-weight:400;color:var(--muted)}
+.weekly-cell{height:76px;line-height:1.45}
 .weekly-cell-text{display:block;color:var(--ink);word-break:break-word;margin-bottom:3px}
 .weekly-plan-link{display:inline-block;border:0;background:#e3f0ff;color:#1257a0;border-radius:7px;padding:3px 6px;font-size:11px;font-weight:600;cursor:pointer;margin-bottom:3px;max-width:100%;word-break:break-word}
 .weekly-edit-cell{border:0;background:transparent;color:#8fa1b5;cursor:pointer;font-size:12px;padding:0 3px}
@@ -362,6 +368,21 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
 .weekly-muscles{vertical-align:middle;text-align:center}
 .weekly-muscle-tag{display:inline-block;background:#eaf6ee;color:#2f7a4d;border-radius:9px;padding:2px 6px;font-size:10px;margin:1px;white-space:nowrap}
 .muted{color:var(--muted)}
+.import-preview{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 10px;margin:8px 0;font-size:12px}
+.import-preview>div{display:flex;justify-content:space-between;gap:10px;padding:3px 0}
+.import-preview b{font-weight:600;color:var(--ink)}
+.import-preview span{color:var(--muted);text-align:right;word-break:break-all}
+.history-list{display:flex;flex-direction:column;gap:6px;max-height:50vh;overflow:auto}
+.history-week-row{display:flex;justify-content:space-between;align-items:center;gap:10px;border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:var(--card)}
+.history-week-row b{font-size:13px;color:var(--ink)}
+.history-week-row small{display:block;color:var(--muted);font-size:11px;margin-top:2px}
+@media(orientation:landscape) and (max-height:620px){
+  .weekly-table{min-width:760px;font-size:10px}
+  .weekly-cell{height:auto;min-height:58px;padding:4px 3px}
+  .weekly-date-head{min-width:92px}
+  .weekly-table-transpose .weekly-row-head{width:54px;min-width:54px;max-width:54px}
+  .weekly-week-label small{display:none}
+}
 
 @media(min-width:650px){
   main{padding-top:25px}
