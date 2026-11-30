@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.40';
+const APP_VERSION = '1.41';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -676,12 +676,14 @@ async function downloadWeeklyTemplate() {
 }
 
 // weekStart 传值时只导出并分享该周（历史课表用）
+// v1.41：改回纯文本分享（CSV 完整内容即文本，AI 可直接分析）；Android 对 text/csv 文件附件支持差，不再带文件分享
 async function exportWeeklyCsv(weekStart = null) {
   const text = await buildWeeklyCsvState(weekStart);
   const name = `fitlog-课表-${weekStart || mondayOfDate()}.csv`;
   downloadFile(name, '\uFEFF' + text, 'text/csv;charset=utf-8');
-  const blob = new Blob(['\uFEFF' + text], { type: 'text/csv;charset=utf-8' });
-  shareText(text, 'FitLog 课表（含动作详情与完成状态）', [{ blob, name }]);
+  const copied = await copyText(text);
+  showToast(copied ? '课表 CSV 已下载并复制，正在调起系统分享…' : '课表 CSV 已下载，正在调起系统分享…');
+  shareText(text, 'FitLog 课表（含动作详情与完成状态）');
 }
 
 async function previewWeeklyImport() {
@@ -4080,7 +4082,8 @@ async function exportExerciseHistoryCsv(exerciseId) {
 
 // 调起系统分享面板，由用户选择任意 AI 助手；有附件时优先连附件一起分享
 // files 元素可为 Blob（默认图片名）或 { blob, name }（v1.39 支持 CSV 等自定义文件名）
-// v1.40：文件分享失败自动降级为纯文本分享，不再弹出「系统分享不可用」；文本分享也失败则复制内容兜底
+// v1.41：调用前用 canShare 精准判断一次、只调用一次 share（失败重试会因用户手势已消耗而必然失败）；
+//        任何失败都走「复制内容 + 提示手动发送」兜底，不再显示「系统分享不可用」死提示
 function shareText(text, title = 'FitLog 运动数据', files = []) {
   const copyFallback = (tip) => {
     copyText(text || '').then(ok => showToast(ok ? `${tip}内容已复制，请打开 AI 助手粘贴发送` : `${tip}请打开 AI 助手手动发送`));
@@ -4090,35 +4093,28 @@ function shareText(text, title = 'FitLog 运动数据', files = []) {
     return;
   }
   const base = { title, text: text || '' };
-  const doShare = (payload, withFiles) => {
-    navigator.share(payload)
-      .then(() => showToast(withFiles ? '已调起系统分享，CSV / 附件已随分享发出' : '已调起系统分享，可选择任意 AI 助手'))
-      .catch(err => {
-        if (err && err.name === 'AbortError') {
-          copyText(text || '');
-          showToast('已取消分享，数据已下载，内容已复制到剪贴板');
-          return;
-        }
-        if (withFiles) {
-          // 文件分享失败 → 自动降级为纯文本分享（CSV 内容本身就是文本，AI 可直接分析）
-          doShare(base, false);
-        } else {
-          copyFallback('系统分享暂不可用，');
-        }
-      });
-  };
-  let filePayload = null;
-  if (files.length && typeof File === 'function' && navigator.canShare) {
+  let payload = base;
+  // 只在调用前确认设备支持这些文件，才一次性带上；不做「先试文件、失败再试文本」的二次调用
+  if (files.length && typeof File === 'function' && typeof navigator.canShare === 'function') {
     try {
       const shareFiles = files.map((item, i) => {
         const blob = item && item.blob ? item.blob : item;
         const name = (item && item.name) || `fitlog-image-${i + 1}.jpg`;
         return new File([blob], name, { type: blob.type || 'image/jpeg' });
       });
-      if (navigator.canShare({ files: shareFiles })) filePayload = { ...base, files: shareFiles };
+      if (navigator.canShare({ files: shareFiles })) payload = { ...base, files: shareFiles };
     } catch (_) {}
   }
-  doShare(filePayload || base, !!filePayload);
+  navigator.share(payload)
+    .then(() => showToast(payload.files ? '已调起系统分享，附件已随分享发出' : '已调起系统分享，可选择任意 AI 助手'))
+    .catch(err => {
+      if (err && err.name === 'AbortError') {
+        copyText(text || '');
+        showToast('已取消分享，数据已下载，内容已复制到剪贴板');
+      } else {
+        copyFallback('系统分享未成功，');
+      }
+    });
 }
 
 async function refreshCurrentPage() {
