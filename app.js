@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.43-test';
+const APP_VERSION = '1.43-test2';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -680,9 +680,14 @@ async function downloadWeeklyTemplate() {
 async function exportWeeklyCsv(weekStart = null) {
   const text = await buildWeeklyCsvState(weekStart);
   const name = `fitlog-课表-${weekStart || mondayOfDate()}.csv`;
-  downloadFile(name, '\uFEFF' + text, 'text/csv;charset=utf-8');
   const csvFile = makeCsvFile(name, text);
-  await shareCsvAsFile({ file: csvFile, title: 'FitLog 课表（含动作详情与完成状态）', fallbackText: text });
+  // 下载放到分享发出之后，避免 a.click() 抢先消耗用户手势
+  await shareCsvAsFile({
+    file: csvFile,
+    title: 'FitLog 课表（含动作详情与完成状态）',
+    fallbackText: text,
+    downloads: () => downloadFile(name, '\uFEFF' + text, 'text/csv;charset=utf-8')
+  });
 }
 
 async function previewWeeklyImport() {
@@ -4025,13 +4030,18 @@ async function exportShareData(range = 'all') {
   const text = csvSerialize(rows);
   const safeLabel = String(rangeLabel).replace(/[\\/:*?"<>|]/g, '');
   const csvName = `fitlog-training-${safeLabel}-${new Date().toISOString().slice(0, 10)}.csv`;
-  downloadFile(csvName, '\uFEFF' + text, 'text/csv;charset=utf-8');
-  const imageFiles = exportCheckinImages(scoped);
-  const photoTip = imageFiles.length ? `，${imageFiles.length} 张截图已单独下载` : '';
-  showToast(`${rangeLabel}训练数据已下载${photoTip}，正在尝试 CSV 文件分享…`);
-  // 测试版：只把纯 CSV 作为文件分享，避免混入图片附件导致 canShare 整体返回 false
   const csvFile = makeCsvFile(csvName, text);
-  await shareCsvAsFile({ file: csvFile, title: 'FitLog 运动数据', fallbackText: text });
+  showToast(`${rangeLabel}训练数据正在尝试 CSV 文件分享…`);
+  // 关键修复：下载（含 a.click）放到 share 之后执行，避免抢先消耗安卓用户手势
+  await shareCsvAsFile({
+    file: csvFile,
+    title: 'FitLog 运动数据',
+    fallbackText: text,
+    downloads: () => {
+      downloadFile(csvName, '\uFEFF' + text, 'text/csv;charset=utf-8');
+      exportCheckinImages(scoped); // 截图仍单独下载，不混入 CSV 附件
+    }
+  });
 }
 
 // 单个动作的 CSV：含该动作全部训练历史、次数/时长、负重/容量与累计趋势
@@ -4095,7 +4105,7 @@ function makeCsvFile(filename, csvContent) {
 
 // 关键差异：payload 只带 files，不带 text，避免系统把整篇 CSV 当成文本消息处理
 // Web Share 必须在用户手势内只调一次，失败后不可重试（手势已消耗），只能复制兜底
-async function shareCsvAsFile({ file, title, fallbackText, extraBlobs = [] }) {
+async function shareCsvAsFile({ file, title, fallbackText, extraBlobs = [], downloads = null }) {
   const extraFiles = (extraBlobs || []).map((item, i) => {
     const blob = item && item.blob ? item.blob : item;
     const name = (item && item.name) || `fitlog-image-${i + 1}.jpg`;
@@ -4110,21 +4120,31 @@ async function shareCsvAsFile({ file, title, fallbackText, extraBlobs = [] }) {
     navigator.canShare({ files: fileList })
   );
   // 探测：把 canShare 的真实结果直接显示出来，便于安卓/iOS 两侧对比
-  showToast(`[测试] canShare(files)=${canFiles}，共 ${fileList.length} 个附件`);
+  showToast(`[测试2] canShare(files)=${canFiles}，共 ${fileList.length} 个附件`);
+
+  // 关键修复：navigator.share 是首个消耗用户手势的操作，下载必须在它"之后"触发
+  let downloadsDone = false;
+  const runDownloads = () => {
+    if (downloadsDone || typeof downloads !== 'function') return;
+    downloadsDone = true;
+    try { downloads(); } catch (_) {}
+  };
 
   if (canFiles) {
     try {
-      await navigator.share({ title, files: fileList });
-      showToast('[测试] 文件分享已调起，请选微信确认收到的是文件还是文本');
+      const p = navigator.share({ title, files: fileList });
+      runDownloads(); // share 已发出，此时下载不再影响手势
+      await p;
+      showToast('[测试2] 文件分享已调起，请选微信确认收到的是文件还是文本');
       return;
     } catch (err) {
       if (err && err.name === 'AbortError') {
-        showToast('[测试] 已取消分享，CSV 文件已下载');
+        showToast('[测试2] 已取消分享，CSV 文件已下载');
         return;
       }
       // 文件分享失败：手势已消耗，不能再调 navigator.share，直接复制兜底
       const copied = await copyText(fallbackText || '');
-      showToast(`[测试] 文件分享失败(${err && err.name || '未知'})，${copied ? '内容已复制请手动粘贴' : '请到下载目录找 CSV'}`);
+      showToast(`[测试2] 文件分享失败(${err && err.name || '未知'})，${copied ? '内容已复制请手动粘贴' : '请到下载目录找 CSV'}`);
       return;
     }
   }
@@ -4132,15 +4152,18 @@ async function shareCsvAsFile({ file, title, fallbackText, extraBlobs = [] }) {
   // canShare=false：走文本分享（唯一一次调用），失败再复制
   if (navigator.share && fallbackText) {
     try {
-      await navigator.share({ title, text: fallbackText });
-      showToast('[测试] canShare=false，已回退文本分享');
+      const p = navigator.share({ title, text: fallbackText });
+      runDownloads();
+      await p;
+      showToast('[测试2] canShare=false，已回退文本分享');
       return;
     } catch (err) {
       if (err && err.name === 'AbortError') return;
     }
   }
+  runDownloads();
   const copied = await copyText(fallbackText || '');
-  showToast(`[测试] canShare=false 且文本分享失败，${copied ? '内容已复制' : '请到下载目录找 CSV'}`);
+  showToast(`[测试2] canShare=false 且文本分享失败，${copied ? '内容已复制' : '请到下载目录找 CSV'}`);
 }
 
 function shareText(text, title = 'FitLog 运动数据', files = []) {
