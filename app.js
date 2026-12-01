@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.46';
+const APP_VERSION = '1.47';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -1504,6 +1504,28 @@ async function fixBuiltinActionTypesV146() {
         defaultTarget: { ...(e.defaultTarget || {}), target: c.target }
       });
       fixed.push(e.name);
+    }
+  }
+  await put('meta', { key: META_KEY, value: { at: nowIso(), fixed } });
+}
+
+// v1.47 迁移：内置动作若缺失节拍（如弹力带划船），按默认动作包补齐；用户自建/改名/纯视频动作不碰
+async function fixBuiltinTempoV147() {
+  const META_KEY = 'builtin-tempo-fix-v147';
+  const metaList = await getAll('meta');
+  if (metaList.find(m => m.key === META_KEY)) return;
+  const canonical = new Map(DEFAULT_ACTION_PACK.map(s => [s.name, s]));
+  const exercises = await getAll('exercises');
+  const fixed = [];
+  for (const e of exercises) {
+    if (!e.builtIn || e.pureVideo) continue;
+    const c = canonical.get(e.name);
+    if (!c || !Array.isArray(c.tempoPhases) || !c.tempoPhases.length) continue;
+    const cur = Array.isArray(e.tempoPhases) ? e.tempoPhases : [];
+    // 缺失节拍，或节拍段数明显少于默认（被清空/截断），用默认包补齐
+    if (!cur.length || cur.length < c.tempoPhases.length) {
+      await put('exercises', { ...e, tempoPhases: c.tempoPhases });
+      fixed.push(`${e.name}（${cur.length}段→${c.tempoPhases.length}段）`);
     }
   }
   await put('meta', { key: META_KEY, value: { at: nowIso(), fixed } });
@@ -3093,14 +3115,14 @@ function setupRunnerPhase(isFirstStart = false) {
     renderRunner();
     const videoEl = $('runnerVideo');
     if (videoEl) {
-      // v1.46 修复 iOS 自然倒计时结束不播放：
-      // Safari 对「静音自动播放后再自动取消静音」会直接暂停视频，v1.45 的
-      // playing 回调里 unmute 正是自然倒计时路径播不起来的根因。
-      // 新策略：一律先静音自动播放；只有在用户手势上下文里（点「立即开始」/点视频）
-      // 才自动取消静音并全屏。自然倒计时路径保持静音播放，并给一次轻提示。
+      // v1.47（问题174-2）：自然倒计时结束时绝不能靠 navigator.userActivation.isActive
+      // 判断手势——倒计时回调里它常误报 true，导致尝试「取消静音+全屏」被 Safari 直接暂停，
+      // 这正是"倒计时结束后不自动播放反复修不好"的根因。只认显式的手势标记：
+      // 只有点「立即开始」/点视频/点「重播」这类真实点击才会置 videoEnterFromGesture=true。
       const ios = isIOSDevice();
-      const fromGesture = videoEnterFromGesture || Boolean(navigator.userActivation && navigator.userActivation.isActive);
+      const fromGesture = videoEnterFromGesture === true;
       videoEnterFromGesture = false;
+      videoEl.loop = false; // 结束预览循环，正式跟练只播一遍
       videoEl.muted = true;
       try { videoEl.volume = voiceSettings.videoVolume ?? 1; } catch (_) {}
       // 视频播完走 advanceAfterSet，纯视频也能按组数进入组间休息再播下一组
@@ -3118,6 +3140,7 @@ function setupRunnerPhase(isFirstStart = false) {
           try { videoEl.muted = false; } catch (_) {}
           enterVideoFullscreen(videoEl);
         } else {
+          // iOS 自然倒计时路径：保持静音自动播放，让用户能看；点视频再开声音
           showToast('视频已静音自动播放，点一下视频可开声音并全屏');
         }
       };
@@ -3127,10 +3150,11 @@ function setupRunnerPhase(isFirstStart = false) {
         try { videoEl.muted = false; } catch (_) {}
         enterVideoFullscreen(videoEl);
       });
-      videoEl.play().then(handlePlaying).catch(() => {
-        // 极少数环境连静音自动播放都被拒，提示用户点视频播放按钮
-        showToast('若视频未自动播放，请点视频上的播放按钮');
-      });
+      // v1.47：带重试的静音自动播放。iOS 偶发首次 play() 被拒（资源未就绪/自动播放策略），
+      // loadeddata 后再补一次，确保倒计时结束这条无手势路径也能稳定播起来。
+      const tryPlay = () => { try { const p = videoEl.play(); if (p && typeof p.then === 'function') p.then(handlePlaying).catch(() => {}); } catch (_) {} };
+      tryPlay();
+      videoEl.addEventListener('loadeddata', tryPlay, { once: true });
     } else {
       showToast('该纯视频动作没有视频，已自动跳过');
       setTimeout(() => {
@@ -3160,6 +3184,20 @@ function setupRunnerPhase(isFirstStart = false) {
       leadParts.forEach((part, idx) => speak(part, idx === 0, 'key'));
     }
     renderRunner();
+    // v1.47（问题174-1）：准备阶段静音预览播放视频。
+    // iOS Safari 对动态插入的 blob 源仅靠 autoplay 属性经常不触发，必须显式 play()；
+    // 静音 + playsinline 是 iOS 允许自动播放的前提。准备阶段循环预览，进 video 阶段再取消 loop。
+    if (exercise.pureVideo) {
+      const pv = $('runnerVideo');
+      if (pv) {
+        pv.muted = true;
+        pv.loop = true;
+        try { pv.volume = voiceSettings.videoVolume ?? 1; } catch (_) {}
+        const prepPlay = () => { if (runner && runner.phase === 'prepare' && pv.isConnected) { try { const p = pv.play(); if (p && typeof p.catch === 'function') p.catch(() => {}); } catch (_) {} } };
+        prepPlay();
+        pv.addEventListener('loadeddata', prepPlay, { once: true });
+      }
+    }
     startCountdownLoop('prepare');
   } else if (runner.phase === 'work') {
     // 进入动作前清空准备阶段残留的要领队列，保证动作一开始就直接报 1、2、3
@@ -3530,12 +3568,13 @@ function renderRunner() {
   if (runner.phase === 'work' && currentPhase) {
     workBottomHtml = `
       <div class="work-bottom">
-        <div class="reps-progress">${exercise.type === 'time' ? `剩余 <b id="repsDone">${getTimedRemaining()}</b> / ${item.target || exercise.defaultTarget?.target || '—'} 秒` : `已完成 <b id="repsDone">${runner.completedRepsInSet}</b> / ${item.target || exercise.defaultTarget?.target || '—'} 次`}${split ? ` · ${runner.sideStage === 'right' ? '右侧' : '左侧'}` : ''}</div>
+        <div class="reps-progress">${exercise.type === 'time' ? `剩余 <b id="repsDone">${getTimedRemaining()}</b> / <b class="reps-total">${item.target || exercise.defaultTarget?.target || '—'}</b> 秒` : `已完成 <b id="repsDone">${runner.completedRepsInSet}</b> / <b class="reps-total">${item.target || exercise.defaultTarget?.target || '—'}</b> 次`}${split ? ` · ${runner.sideStage === 'right' ? '右侧' : '左侧'}` : ''}</div>
         <div class="work-countdown-row">
           <button type="button" class="cd-side-btn cd-pause" id="workPauseBtn" title="暂停/继续">⏸</button>
           <div class="runner-number" id="runnerNumber">${exercise.type === 'time' ? getTimedRemaining() : Math.max(0, runner.tempoSecLeft)}</div>
           <button type="button" class="cd-side-btn cd-stop" id="workStopBtn" title="结束训练">⏹</button>
         </div>
+        <button type="button" class="give-up-btn" id="giveUpBtn">做不动了 · 休息</button>
       </div>
     `;
   }
@@ -3545,7 +3584,7 @@ function renderRunner() {
   if (runner.phase === 'work' && !hasTempo) {
     if (exercise.type === 'time' && !split) {
       // v1.46：无节拍计时型动作不再手填秒数，大号数字（上方通用 runnerNumber）倒数到 0 后自动结算
-      workControlsHtml = `<div class="reps-progress">剩余 <b id="repsDone">${getTimedRemaining()}</b> / ${item.target || exercise.defaultTarget?.target || '—'} 秒</div>`;
+      workControlsHtml = `<div class="reps-progress">剩余 <b id="repsDone">${getTimedRemaining()}</b> / <b class="reps-total">${item.target || exercise.defaultTarget?.target || '—'}</b> 秒</div>`;
     } else {
       workControlsHtml = `
         <div class="runner-inputs">${
@@ -3559,7 +3598,7 @@ function renderRunner() {
   }
 
   $('runnerBody').innerHTML = `
-    <div class="runner-kicker">动作 ${runner.index + 1} / ${runner.items.length} · ${isPureVideo ? `纯视频跟练 · 第 ${runner.setIndex} / ${item.sets} 组（记录时长）` : `第 ${runner.setIndex} / ${item.sets} 组（目标 ${item.target}${exercise.type === 'time' ? '秒' : '次'}）`}</div>
+    <div class="runner-kicker">动作 ${runner.index + 1} / ${runner.items.length} · ${isPureVideo ? `纯视频跟练 · 第 ${runner.setIndex} / ${item.sets} 组` : `第 ${runner.setIndex} / ${item.sets} 组`}</div>
     <h2>${sideBadge}${escapeHtml(exercise.name)}</h2>
     ${(exercise.notes || exercise.cue) ? `<p class="runner-cue">💡 ${escapeHtml(exercise.notes || exercise.cue)}</p>` : ''}
     ${videoHtml}
@@ -3603,6 +3642,8 @@ function renderRunner() {
     };
   } else if (runner.phase === 'work') {
     if ($('completeSetBtn')) $('completeSetBtn').onclick = completeSet;
+    // v1.47：「做不动了」——按当前实际完成数记录本组，直接进组间休息
+    if ($('giveUpBtn')) $('giveUpBtn').onclick = giveUpSet;
     // 底部大倒计时两侧的暂停/继续、停止按钮（顶部按钮已取消）
     if ($('workPauseBtn')) {
       $('workPauseBtn').textContent = runner.paused ? '▶' : '⏸';
@@ -3691,6 +3732,32 @@ function autoCompleteSet() {
     weightKg: weight
   });
 
+  runner.leftDone = null;
+  runner.rightDone = null;
+  advanceAfterSet();
+}
+
+// v1.47：「做不动了」——放弃剩余次数，按当前实际完成数记录本组并直接进入休息
+function giveUpSet() {
+  if (!runner) return;
+  stopRunnerTimer();
+  const item = currentRunnerItem();
+  const exercise = item.exercise;
+  const split = isSplitSide(exercise);
+  const isTimed = exercise.type === 'time';
+  let doneValue = isTimed ? Math.max(0, runner.elapsedSec || 0) : Math.max(0, runner.completedRepsInSet || 0);
+  // 左右侧：当前正在做的一侧用实际完成数，已完成的一侧沿用已记录值
+  const left = split ? (runner.sideStage === 'left' ? doneValue : (runner.leftDone ?? doneValue)) : null;
+  const right = split ? (runner.sideStage === 'right' ? doneValue : (runner.rightDone ?? 0)) : null;
+  // 做不动了：记录真实做过的数量（可能为 0），不补目标值
+  recordSet(exercise, {
+    reps: exercise.type === 'time' || split ? null : doneValue,
+    leftReps: left,
+    rightReps: right,
+    durationSeconds: exercise.type === 'time' ? doneValue : null,
+    weightKg: split ? 0 : (exercise.defaultTarget?.weight ?? 0),
+    gaveUp: true
+  });
   runner.leftDone = null;
   runner.rightDone = null;
   advanceAfterSet();
@@ -4981,6 +5048,7 @@ async function init() {
     await migrateBeatHoldColorV134();
     await migrateActionPackV136();
     await fixBuiltinActionTypesV146();
+    await fixBuiltinTempoV147();
     await seedDefaultWarmupPlans();
     await populateCategorySelects();
     await renderHome();
