@@ -436,3 +436,14 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
   .runner-body{padding:10px 24px calc(12px + env(safe-area-inset-bottom))}
   .bottom-nav{left:50%;right:auto;transform:translateX(-50%);width:min(100%,760px);border-left:1px solid var(--line);border-right:1px solid var(--line)}
 }
+
+/* v1.45 课程排序按钮 */
+.sort-actions{margin-top:8px}
+
+/* v1.45：iOS Safari 聚焦小于 16px 的输入框会自动放大整页。
+   只在 iOS 上、且输入框聚焦的瞬间把字号临时提到 16px，松开焦点后恢复原紧凑字号，
+   既不触发系统缩放，也不改变非苹果设备与非聚焦状态下的布局。 */
+@supports (-webkit-touch-callout: none){
+  input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):not([type="range"]):focus,
+  select:focus,textarea:focus{font-size:16px!important}
+}

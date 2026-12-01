@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.44';
+const APP_VERSION = '1.45';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -2073,13 +2073,18 @@ async function saveExercise(event) {
       notes: $('exerciseNotes').value.trim(),
       cue: $('exerciseCue').value.trim(),
       prepSeconds: clampInt($('exPrepSeconds').value, 0, 30, 5),
-      // v1.26：默认目标参数改为统一自动带出（新增 3组×12次·休息40秒，编辑保留原参数）
-      defaultTarget: old?.defaultTarget || {
+      // v1.26：默认目标参数自动带出；v1.45：纯视频动作默认 1组 / 30秒 / 休息40秒
+      defaultTarget: old?.defaultTarget || (isPure ? {
+        sets: 1,
+        target: 30,
+        weight: 0,
+        restSeconds: 40
+      } : {
         sets: 3,
         target: type === 'time' ? 30 : 12,
         weight: 0,
         restSeconds: 40
-      },
+      }),
       pureVideo: isPure,
       videoStats: isPure ? {
         durationSeconds: clampInt($('videoStatDuration').value, 1, 7200, 300),
@@ -2343,17 +2348,38 @@ async function previewPlanDraft() {
   openDialog('planPreviewDialog');
 }
 
+// v1.45：课程排序——置顶优先，其余按自定义顺序（order）；无 order 的旧课程按更新时间
+function sortPlansForDisplay(plans) {
+  return [...plans].sort((a, b) => {
+    const pa = a.pinned ? 1 : 0, pb = b.pinned ? 1 : 0;
+    if (pa !== pb) return pb - pa;
+    if (typeof a.order === 'number' && typeof b.order === 'number') return a.order - b.order;
+    if (typeof a.order === 'number') return -1;
+    if (typeof b.order === 'number') return 1;
+    return new Date(b.updatedAt) - new Date(a.updatedAt);
+  });
+}
+
+// v1.45：保存课程的自定义顺序（置顶标记 + 序号）
+async function persistPlanOrder(orderedPlans) {
+  for (let i = 0; i < orderedPlans.length; i++) {
+    orderedPlans[i].order = i;
+    await put('plans', orderedPlans[i]);
+  }
+}
+
 async function renderPlans() {
-  const plans = (await getAll('plans')).sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
+  const plans = sortPlansForDisplay(await getAll('plans'));
   const exercises = await getAll('exercises');
   const map = new Map(exercises.map(e => [e.id, e]));
   $('planList').innerHTML = plans.length
-    ? plans.map(p => {
+    ? plans.map((p, idx) => {
         const minutes = estimatePlanMinutes(p.items || [], map);
         const names = (p.items || []).map(i => escapeHtml(map.get(i.exerciseId)?.name || '已删除动作')).join('、');
+        const pinLabel = p.pinned ? '取消置顶' : '置顶';
         return `<article class="item-card">
           <div class="item-top">
-            <div><h3>${escapeHtml(p.name)}</h3><p>预计用时：约 ${minutes} 分钟<br>${names || '暂无动作'}</p></div>
+            <div><h3>${p.pinned ? '📌 ' : ''}${escapeHtml(p.name)}</h3><p>预计用时：约 ${minutes} 分钟<br>${names || '暂无动作'}</p></div>
             <span class="tag">${(p.items || []).length}个动作</span>
           </div>
           <div class="card-actions">
@@ -2361,6 +2387,11 @@ async function renderPlans() {
             <button class="small-btn" data-view-plan="${escapeHtml(p.id)}">查看课程</button>
             <button class="small-btn" data-edit-plan="${escapeHtml(p.id)}">编辑</button>
             <button class="small-btn" data-delete-plan="${escapeHtml(p.id)}">删除</button>
+          </div>
+          <div class="card-actions sort-actions">
+            <button class="mini-op-btn" data-plan-up="${escapeHtml(p.id)}" ${idx === 0 ? 'disabled' : ''} title="上移">↑ 上移</button>
+            <button class="mini-op-btn" data-plan-down="${escapeHtml(p.id)}" ${idx === plans.length - 1 ? 'disabled' : ''} title="下移">↓ 下移</button>
+            <button class="mini-op-btn" data-plan-pin="${escapeHtml(p.id)}" title="${pinLabel}">${pinLabel}</button>
           </div>
         </article>`;
       }).join('')
@@ -2574,6 +2605,7 @@ async function renderPlanEditorLists() {
           <div class="selected-plan-head">
             <b>${idx + 1}. ${escapeHtml(title)}</b>
             <div class="selected-plan-ops">
+              <button type="button" class="mini-op-btn" data-pin-first="${idx}" ${idx === 0 ? 'disabled' : ''} title="置顶到第一个">⇤</button>
               <button type="button" class="mini-op-btn" data-move-up="${idx}" ${idx === 0 ? 'disabled' : ''}>↑</button>
               <button type="button" class="mini-op-btn" data-move-down="${idx}" ${idx === draftPlanItems.length - 1 ? 'disabled' : ''}>↓</button>
               <button type="button" class="mini-op-btn" data-add-again="${idx}" title="在课程中再安排一次该动作">+1次</button>
@@ -2810,13 +2842,18 @@ function resumeRunner() {
   } else if (runner.phase === 'rest') {
     startCountdownLoop('rest');
   }
-  const video = $('runnerVideo');
-  if (runner.phase === 'video' && video && typeof video.play === 'function') video.play().catch(() => {});
   renderRunner();
-  // 恢复路径不经过 setupRunnerPhase，这里补绑定视频播完自动进入下一动作
+  // 恢复路径不经过 setupRunnerPhase，这里补绑定播放、取消静音与播完推进
   if (runner.phase === 'video') {
     const freshVideo = $('runnerVideo');
-    if (freshVideo) freshVideo.onended = () => { if (runner && runner.phase === 'video') advanceRunner(); };
+    if (freshVideo) {
+      // v1.45：续练由点击手势触发，可直接取消静音；playing 后再兜底一次
+      freshVideo.addEventListener('playing', () => { try { freshVideo.muted = false; } catch (_) {} }, { once: true });
+      try { freshVideo.muted = false; } catch (_) {}
+      freshVideo.play().catch(() => {});
+      // v1.45：视频播完同样走 advanceAfterSet，纯视频支持多组与组间休息
+      freshVideo.onended = () => { if (runner && runner.phase === 'video') advanceAfterSet(); };
+    }
   }
 }
 
@@ -2979,27 +3016,47 @@ function setupRunnerPhase(isFirstStart = false) {
     renderRunner();
     const videoEl = $('runnerVideo');
     if (videoEl) {
+      // v1.45：iOS 只允许在用户手势里播放「有声」视频。倒计时自然结束时没有手势，
+      // 直接 muted=false + play() 会被 Safari 拒绝。改为先静音自动播放（iOS 允许），
+      // 进入 playing 后再取消静音，两条路径（点立即开始 / 自然倒计时）都能自动播放。
+      videoEl.muted = true;
+      // v1.45：视频播完走 advanceAfterSet，纯视频也能按组数进入组间休息再播下一组
       videoEl.onended = () => {
-        if (runner && runner.phase === 'video') advanceRunner();
+        if (runner && runner.phase === 'video') advanceAfterSet();
       };
-      // 正式跟练阶段取消静音，确保视频有声音
-      videoEl.muted = false;
-      // 视频真正开始播放时（已有用户手势上下文）再尝试全屏，成功率最高
+      let unmuted = false;
+      const unmuteOnce = () => {
+        if (unmuted || !videoEl) return;
+        unmuted = true;
+        // 播放已建立，取消静音不再需要用户手势
+        try { videoEl.muted = false; } catch (_) {}
+      };
       videoEl.addEventListener('playing', () => {
-        enterVideoFullscreen(videoEl);
-        setTimeout(() => enterVideoFullscreen(videoEl), 200);
-        setTimeout(() => enterVideoFullscreen(videoEl), 600);
+        unmuteOnce();
+        if (isIOSDevice()) {
+          // iOS 上自动全屏同样需要手势，自然倒计时路径大概率失败；
+          // 失败不影响播放，用户点视频或「全屏」按钮仍可进入全屏。
+          enterVideoFullscreen(videoEl);
+        } else {
+          enterVideoFullscreen(videoEl);
+          setTimeout(() => enterVideoFullscreen(videoEl), 200);
+          setTimeout(() => enterVideoFullscreen(videoEl), 600);
+        }
       }, { once: true });
-      // 点击视频本身也可进入全屏（浏览器拒绝自动全屏时的兜底）
-      videoEl.addEventListener('click', () => enterVideoFullscreen(videoEl));
-      videoEl.play().then(() => {
+      // 点击视频：取消静音并进入全屏（浏览器拒绝自动全屏时的兜底）
+      videoEl.addEventListener('click', () => {
+        unmuteOnce();
         enterVideoFullscreen(videoEl);
-        setTimeout(() => enterVideoFullscreen(videoEl), 350);
-      }).catch(() => showToast('若视频未自动播放，请点视频上的播放按钮'));
+      });
+      videoEl.play().catch(() => {
+        // 极少数环境连静音自动播放都被拒，再试一次；仍失败则提示用户点播放按钮
+        videoEl.muted = true;
+        videoEl.play().catch(() => showToast('若视频未自动播放，请点视频上的播放按钮'));
+      });
     } else {
       showToast('该纯视频动作没有视频，已自动跳过');
       setTimeout(() => {
-        if (runner && runner.phase === 'video') advanceRunner();
+        if (runner && runner.phase === 'video') advanceAfterSet();
       }, 900);
     }
     return;
@@ -3321,8 +3378,9 @@ function renderRunner() {
     videoSrc = exercise.videoUrl;
   }
   const isPureVideo = Boolean(exercise.pureVideo);
-  // 纯视频在「起势准备」阶段保持静音，只做预览；进入正式跟练（video 阶段）时再解除静音
-  const pureVideoMuted = isPureVideo && runner.phase === 'prepare' ? ' muted' : '';
+  // v1.45：纯视频在 prepare 与 video 阶段都先带 muted，保证 autoplay 在 iOS 能静音启动；
+  // 进入 playing 后再由 setupRunnerPhase 取消静音，避免倒计时自然结束时自动播放被拒（问题161）。
+  const pureVideoMuted = isPureVideo ? ' muted' : '';
   const videoHtml = videoSrc
     ? isPureVideo
       ? `<video id="runnerVideo" class="runner-video" src="${escapeHtml(videoSrc)}" autoplay${pureVideoMuted} playsinline controls></video>`
@@ -3598,6 +3656,8 @@ function recordPureVideoSetIfNeeded() {
 // 本组结束后：同动作还有组 → 自动组间休息；否则进入下一动作（动作间也会休息）
 function advanceAfterSet() {
   const item = currentRunnerItem();
+  // v1.45：纯视频走组间休息分支时不经过 advanceRunner，需先补记本组，避免漏记
+  recordPureVideoSetIfNeeded();
   if (runner.setIndex < item.sets && item.restSeconds > 0) {
     beginRest({ index: runner.index, setIndex: runner.setIndex + 1 });
   } else {
@@ -3607,7 +3667,8 @@ function advanceAfterSet() {
 
 function getNextStep() {
   const item = currentRunnerItem();
-  if (!item.exercise.pureVideo && runner.setIndex < item.sets) {
+  // v1.45：纯视频也按课程组数推进（原 !pureVideo 条件导致组数被忽略，问题162）
+  if (runner.setIndex < item.sets) {
     return { index: runner.index, setIndex: runner.setIndex + 1 };
   }
   if (runner.index < runner.items.length - 1) {
@@ -4479,10 +4540,11 @@ function bindEvents() {
     if (box.checked) {
       if (!draftPlanItems.some(i => i.exerciseId === id)) {
         const ex = (await getAll('exercises')).find(x => x.id === id);
+        // v1.45：纯视频动作默认 1组 / 30秒；其余沿用动作默认参数
         draftPlanItems.push({
           exerciseId: id,
-          sets: ex?.defaultTarget?.sets ?? 3,
-          target: ex?.defaultTarget?.target ?? 12,
+          sets: ex?.defaultTarget?.sets ?? (ex?.pureVideo ? 1 : 3),
+          target: ex?.defaultTarget?.target ?? (ex?.pureVideo ? 30 : 12),
           restSeconds: ex?.defaultTarget?.restSeconds ?? 45
         });
       }
@@ -4495,11 +4557,20 @@ function bindEvents() {
   $('selectedPlanItems').addEventListener('click', async e => {
     const upBtn = e.target.closest('[data-move-up]');
     const downBtn = e.target.closest('[data-move-down]');
+    const pinFirstBtn = e.target.closest('[data-pin-first]');
     const remBtn = e.target.closest('[data-remove-sel]');
     const againBtn = e.target.closest('[data-add-again]');
-    if (!upBtn && !downBtn && !remBtn && !againBtn) return;
+    if (!upBtn && !downBtn && !pinFirstBtn && !remBtn && !againBtn) return;
     syncDraftItemsFromDom();
-    if (upBtn) {
+    if (pinFirstBtn) {
+      const idx = Number(pinFirstBtn.dataset.pinFirst);
+      if (idx > 0) {
+        const [moved] = draftPlanItems.splice(idx, 1);
+        draftPlanItems.unshift(moved);
+        showToast('已置顶该动作');
+        await renderPlanEditorLists();
+      }
+    } else if (upBtn) {
       const idx = Number(upBtn.dataset.moveUp);
       if (idx > 0) {
         [draftPlanItems[idx - 1], draftPlanItems[idx]] = [draftPlanItems[idx], draftPlanItems[idx - 1]];
@@ -4685,6 +4756,25 @@ function bindEvents() {
       if (WEEK_DAYS.includes(day) && WEEK_SLOTS.some(s => s.key === slot)) {
         await openWeeklyCellEditor(day, slot);
       }
+      return;
+    }
+    // v1.45：课程列表排序（上移/下移/置顶）
+    if (target.dataset.planUp || target.dataset.planDown || target.dataset.planPin) {
+      const id = target.dataset.planUp || target.dataset.planDown || target.dataset.planPin;
+      const ordered = sortPlansForDisplay(await getAll('plans'));
+      const idx = ordered.findIndex(p => p.id === id);
+      if (idx < 0) return;
+      if (target.dataset.planPin) {
+        ordered[idx].pinned = !ordered[idx].pinned;
+      } else if (target.dataset.planUp && idx > 0) {
+        [ordered[idx - 1], ordered[idx]] = [ordered[idx], ordered[idx - 1]];
+      } else if (target.dataset.planDown && idx < ordered.length - 1) {
+        [ordered[idx + 1], ordered[idx]] = [ordered[idx], ordered[idx + 1]];
+      } else {
+        return;
+      }
+      await persistPlanOrder(ordered);
+      await renderPlans();
       return;
     }
     if (target.dataset.editPlan) {
