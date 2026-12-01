@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.47';
+const APP_VERSION = '1.49';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -1296,6 +1296,78 @@ function enterVideoFullscreen(videoEl) {
       videoEl.msRequestFullscreen();
     }
   } catch (_) {}
+}
+
+// v1.49：纯视频自动播放统一封装（按 Gemini 方案移植）。
+// 核心规则：iOS 上非用户手势的自动播放必须保持 muted=true，否则会被 Safari 拦截并暂停；
+// 只有在真实点击手势里（点「立即开始」）才传 unmuteOnStart/fullscreenOnStart 去开声+全屏。
+// 增强点相对 v1.48：显式 playsInline + webkit-playsinline 属性、loadeddata/canplay 双兜底、播放被拒时降级静音重试。
+// 注意：绝不使用 navigator.userActivation 判断手势——定时器回调里它会误报 true（v1.47 根因）。
+function bindPureVideoAutoplay(videoEl, { loop = false, unmuteOnStart = false, fullscreenOnStart = false, forceMuted = false, onEnded = null, onAutoplayTip = null } = {}) {
+  if (!videoEl) return;
+  const ios = isIOSDevice();
+  // 防止 iOS 自动弹原生全屏而中断播放；三处属性都设，兼容老 WebView
+  videoEl.playsInline = true;
+  videoEl.setAttribute('playsinline', '');
+  videoEl.setAttribute('webkit-playsinline', '');
+  videoEl.loop = Boolean(loop);
+  try { videoEl.volume = voiceSettings.videoVolume ?? 1; } catch (_) {}
+
+  // iOS 上非手势自动播放必须静音；用户手势进入时才按选项开声。
+  // forceMuted：准备阶段预览专用，安卓也保持静音，避免和要领语音抢声音。
+  videoEl.muted = forceMuted || (ios ? !unmuteOnStart : false);
+  if (videoEl.muted) videoEl.setAttribute('muted', '');
+  else videoEl.removeAttribute('muted');
+
+  videoEl.onended = typeof onEnded === 'function' ? onEnded : null;
+
+  let startedHandled = false;
+  const onStarted = () => {
+    if (startedHandled) return;
+    startedHandled = true;
+    try { videoEl.volume = voiceSettings.videoVolume ?? 1; } catch (_) {}
+    if (unmuteOnStart) {
+      try { videoEl.muted = false; videoEl.removeAttribute('muted'); } catch (_) {}
+    }
+    if (fullscreenOnStart) enterVideoFullscreen(videoEl);
+    else if (ios && videoEl.muted && typeof onAutoplayTip === 'function') onAutoplayTip();
+  };
+  videoEl.addEventListener('playing', onStarted, { once: true });
+
+  const attemptPlay = () => {
+    if (!videoEl.isConnected) return;
+    try {
+      const p = videoEl.play();
+      if (p && typeof p.then === 'function') {
+        p.then(onStarted).catch(() => {
+          // 带声播放被 iOS 拦截时，降级为静音自动播放（保证至少能看见画面）
+          if (!videoEl.muted) {
+            try {
+              videoEl.muted = true;
+              videoEl.setAttribute('muted', '');
+              const pMuted = videoEl.play();
+              if (pMuted && typeof pMuted.then === 'function') pMuted.then(onStarted).catch(() => {});
+            } catch (_) {}
+          }
+        });
+      }
+    } catch (_) {}
+  };
+  attemptPlay();
+  // loadeddata / canplay 双兜底：任一事件晚于首次调用触发时再补一次播放
+  videoEl.addEventListener('loadeddata', attemptPlay, { once: true });
+  videoEl.addEventListener('canplay', attemptPlay, { once: true });
+
+  // 用户主动点视频：开声音并全屏（iOS 上这是开声的唯一可靠方式）
+  videoEl.onclick = () => {
+    try {
+      videoEl.muted = false;
+      videoEl.removeAttribute('muted');
+      videoEl.volume = voiceSettings.videoVolume ?? 1;
+      if (videoEl.paused) videoEl.play().catch(() => {});
+    } catch (_) {}
+    enterVideoFullscreen(videoEl);
+  };
 }
 
 function pauseAllVideos() {
@@ -2945,13 +3017,13 @@ function resumeRunner() {
   if (runner.phase === 'video') {
     const freshVideo = $('runnerVideo');
     if (freshVideo) {
-      // v1.45：续练由点击手势触发，可直接取消静音；playing 后再兜底一次
-      freshVideo.addEventListener('playing', () => { try { freshVideo.muted = false; } catch (_) {} }, { once: true });
-      try { freshVideo.muted = false; } catch (_) {}
-      applyVideoVolume();
-      freshVideo.play().catch(() => {});
-      // v1.45：视频播完同样走 advanceAfterSet，纯视频支持多组与组间休息
-      freshVideo.onended = () => { if (runner && runner.phase === 'video') advanceAfterSet(); };
+      // v1.49：续练由点击手势触发，统一走封装——开声音、不自动全屏、播完按组数推进
+      bindPureVideoAutoplay(freshVideo, {
+        loop: false,
+        unmuteOnStart: true,
+        fullscreenOnStart: false,
+        onEnded: () => { if (runner && runner.phase === 'video') advanceAfterSet(); }
+      });
     }
   }
 }
@@ -3115,46 +3187,19 @@ function setupRunnerPhase(isFirstStart = false) {
     renderRunner();
     const videoEl = $('runnerVideo');
     if (videoEl) {
-      // v1.47（问题174-2）：自然倒计时结束时绝不能靠 navigator.userActivation.isActive
-      // 判断手势——倒计时回调里它常误报 true，导致尝试「取消静音+全屏」被 Safari 直接暂停，
-      // 这正是"倒计时结束后不自动播放反复修不好"的根因。只认显式的手势标记：
-      // 只有点「立即开始」/点视频/点「重播」这类真实点击才会置 videoEnterFromGesture=true。
-      const ios = isIOSDevice();
+      // v1.47（问题174-2）：只认显式手势标记，绝不用 navigator.userActivation——
+      // 倒计时回调里它会误报 true，导致尝试「取消静音+全屏」被 Safari 直接暂停。
+      // 只有点「立即开始」这类真实点击才会置 videoEnterFromGesture=true（开声+全屏）；
+      // 自然倒计时结束这条路径保持静音自动播放，确保能播起来。
       const fromGesture = videoEnterFromGesture === true;
       videoEnterFromGesture = false;
-      videoEl.loop = false; // 结束预览循环，正式跟练只播一遍
-      videoEl.muted = true;
-      try { videoEl.volume = voiceSettings.videoVolume ?? 1; } catch (_) {}
-      // 视频播完走 advanceAfterSet，纯视频也能按组数进入组间休息再播下一组
-      videoEl.onended = () => {
-        if (runner && runner.phase === 'video') advanceAfterSet();
-      };
-      let playingHandled = false;
-      const handlePlaying = () => {
-        if (playingHandled) return;
-        playingHandled = true;
-        try { videoEl.volume = voiceSettings.videoVolume ?? 1; } catch (_) {}
-        if (!ios || fromGesture) {
-          // 安卓 / 用户手势路径：开声音并全屏；只尝试一次，
-          // 避免过去连续多次 requestFullscreen 造成瞬间黑屏。
-          try { videoEl.muted = false; } catch (_) {}
-          enterVideoFullscreen(videoEl);
-        } else {
-          // iOS 自然倒计时路径：保持静音自动播放，让用户能看；点视频再开声音
-          showToast('视频已静音自动播放，点一下视频可开声音并全屏');
-        }
-      };
-      videoEl.addEventListener('playing', handlePlaying, { once: true });
-      // 点击视频：取消静音并进入全屏（iOS 唯一可靠的开声音方式）
-      videoEl.addEventListener('click', () => {
-        try { videoEl.muted = false; } catch (_) {}
-        enterVideoFullscreen(videoEl);
+      bindPureVideoAutoplay(videoEl, {
+        loop: false, // 结束准备阶段的循环预览，正式跟练只播一遍
+        unmuteOnStart: fromGesture,
+        fullscreenOnStart: fromGesture,
+        onEnded: () => { if (runner && runner.phase === 'video') advanceAfterSet(); },
+        onAutoplayTip: () => showToast('视频已静音自动播放，点一下视频可开声音并全屏')
       });
-      // v1.47：带重试的静音自动播放。iOS 偶发首次 play() 被拒（资源未就绪/自动播放策略），
-      // loadeddata 后再补一次，确保倒计时结束这条无手势路径也能稳定播起来。
-      const tryPlay = () => { try { const p = videoEl.play(); if (p && typeof p.then === 'function') p.then(handlePlaying).catch(() => {}); } catch (_) {} };
-      tryPlay();
-      videoEl.addEventListener('loadeddata', tryPlay, { once: true });
     } else {
       showToast('该纯视频动作没有视频，已自动跳过');
       setTimeout(() => {
@@ -3188,14 +3233,11 @@ function setupRunnerPhase(isFirstStart = false) {
     // iOS Safari 对动态插入的 blob 源仅靠 autoplay 属性经常不触发，必须显式 play()；
     // 静音 + playsinline 是 iOS 允许自动播放的前提。准备阶段循环预览，进 video 阶段再取消 loop。
     if (exercise.pureVideo) {
+      // v1.49：准备阶段静音循环预览，统一走 bindPureVideoAutoplay（静音不打断要领播报，不进全屏）
       const pv = $('runnerVideo');
       if (pv) {
-        pv.muted = true;
-        pv.loop = true;
-        try { pv.volume = voiceSettings.videoVolume ?? 1; } catch (_) {}
-        const prepPlay = () => { if (runner && runner.phase === 'prepare' && pv.isConnected) { try { const p = pv.play(); if (p && typeof p.catch === 'function') p.catch(() => {}); } catch (_) {} } };
-        prepPlay();
-        pv.addEventListener('loadeddata', prepPlay, { once: true });
+        // loop 预览、静音（含安卓）、不进全屏；onended 由封装默认置空，不触发任何推进
+        bindPureVideoAutoplay(pv, { loop: true, unmuteOnStart: false, fullscreenOnStart: false, forceMuted: true });
       }
     }
     startCountdownLoop('prepare');
@@ -3516,8 +3558,8 @@ function renderRunner() {
   const pureVideoMuted = isPureVideo ? ' muted' : '';
   const videoHtml = videoSrc
     ? isPureVideo
-      ? `<video id="runnerVideo" class="runner-video" src="${escapeHtml(videoSrc)}" autoplay${pureVideoMuted} playsinline controls></video>`
-      : `<video id="runnerVideo" class="runner-video" src="${escapeHtml(videoSrc)}" autoplay loop muted playsinline controls></video>`
+      ? `<video id="runnerVideo" class="runner-video" src="${escapeHtml(videoSrc)}" autoplay${pureVideoMuted} playsinline webkit-playsinline controls></video>`
+      : `<video id="runnerVideo" class="runner-video" src="${escapeHtml(videoSrc)}" autoplay loop muted playsinline webkit-playsinline controls></video>`
     : '';
 
   const hasTempo = Array.isArray(exercise.tempoPhases) && exercise.tempoPhases.length > 0;
