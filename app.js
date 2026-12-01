@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.45';
+const APP_VERSION = '1.46';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -165,6 +165,9 @@ let draftVideoObjectUrl = null;
 let runnerVideoObjectUrl = null;
 let detailVideoObjectUrl = null;
 let wakeLockSentinel = null;
+// v1.46：标记本次进入视频阶段是否来自用户手势（点「立即开始」/点视频），
+// 自然倒计时结束时为 false，iOS 上保持静音播放，避免被 Safari 自动暂停
+let videoEnterFromGesture = false;
 
 // 音频与语音状态
 let audioCtx = null;
@@ -190,7 +193,7 @@ const HELP_SHOWN_KEY = 'fitlog-help-shown';
 // 语音音色设置（持久化）
 const VOICE_SETTINGS_KEY = 'fitlog-voice-settings';
 // mode: full=完整语音 / count=仅报数与关键提示 / beep=仅提示音不说话
-const voiceSettings = { mode: 'full', voiceURI: '', pitch: 0.9, rate: 1.0 };
+const voiceSettings = { mode: 'full', voiceURI: '', pitch: 0.9, rate: 1.0, speechVolume: 1, cueVolume: 1, videoVolume: 1 };
 let voicesLoaded = false;
 
 const $ = id => document.getElementById(id);
@@ -962,7 +965,8 @@ function playBeep(freq = 880, durationMs = 160, count = 1, gapMs = 200) {
       osc.type = 'sine';
       osc.frequency.setValueAtTime(freq, start);
       gain.gain.setValueAtTime(0.0001, start);
-      gain.gain.exponentialRampToValueAtTime(0.32, start + 0.02);
+      // v1.46：提示音音量可调，最高 200%（Web Audio 增益允许超过系统默认上限）
+      gain.gain.exponentialRampToValueAtTime(Math.min(0.8, 0.32 * (voiceSettings.cueVolume ?? 1)), start + 0.02);
       gain.gain.exponentialRampToValueAtTime(0.0001, end);
       osc.connect(gain);
       gain.connect(ctx.destination);
@@ -987,12 +991,35 @@ function loadVoiceSettings() {
       if (typeof saved.voiceURI === 'string') voiceSettings.voiceURI = saved.voiceURI;
       if (Number.isFinite(saved.pitch)) voiceSettings.pitch = Math.min(2, Math.max(0, saved.pitch));
       if (Number.isFinite(saved.rate)) voiceSettings.rate = Math.min(2, Math.max(0.5, saved.rate));
+      if (Number.isFinite(saved.speechVolume)) voiceSettings.speechVolume = Math.min(1, Math.max(0, saved.speechVolume));
+      if (Number.isFinite(saved.cueVolume)) voiceSettings.cueVolume = Math.min(2, Math.max(0, saved.cueVolume));
+      if (Number.isFinite(saved.videoVolume)) voiceSettings.videoVolume = Math.min(1, Math.max(0, saved.videoVolume));
     }
   } catch (_) {}
 }
 
 function saveVoiceSettings() {
   try { localStorage.setItem(VOICE_SETTINGS_KEY, JSON.stringify(voiceSettings)); } catch (_) {}
+}
+
+// v1.46：训练中右上角喇叭 → 打开音量设置；同时给设置页提供入口
+let volumeReplayFn = null;
+function openVolumeDialog(replayFn) {
+  volumeReplayFn = typeof replayFn === 'function' ? replayFn : null;
+  [['speechVolume', 'speechVolumeVal', voiceSettings.speechVolume],
+   ['cueVolume', 'cueVolumeVal', voiceSettings.cueVolume],
+   ['videoVolume', 'videoVolumeVal', voiceSettings.videoVolume]].forEach(([id, valId, v]) => {
+    const pct = Math.round((v ?? 1) * 100);
+    const el = $(id); if (el) el.value = pct;
+    const lab = $(valId); if (lab) lab.textContent = `${pct}%`;
+  });
+  const replayBtn = $('volumeReplayCueBtn');
+  if (replayBtn) replayBtn.classList.toggle('hidden', !volumeReplayFn);
+  openDialog('volumeDialog');
+}
+function applyVideoVolume() {
+  const v = $('runnerVideo');
+  if (v) { try { v.volume = voiceSettings.videoVolume ?? 1; } catch (_) {} }
 }
 
 function getAllVoices() {
@@ -1195,7 +1222,7 @@ function processSpeechQueue() {
   // 报数语速略快，长句保持正常；音调默认压低一点更接近男声
   utterance.rate = voiceSettings.rate * (item.kind === 'count' ? 1.12 : 1);
   utterance.pitch = voiceSettings.pitch;
-  utterance.volume = 1;
+  utterance.volume = voiceSettings.speechVolume ?? 1;
   utterance.onend = finish;
   utterance.onerror = finish;
 
@@ -1299,6 +1326,14 @@ async function requestWakeLock() {
   try {
     if ('wakeLock' in navigator && !wakeLockSentinel) {
       wakeLockSentinel = await navigator.wakeLock.request('screen');
+      // v1.46：系统会在切后台、锁屏、全屏切换时自动释放唤醒锁，导致屏幕变黑。
+      // 释放后若训练仍在进行且页面可见，立即重新申请，避免运动中黑屏。
+      if (wakeLockSentinel && typeof wakeLockSentinel.addEventListener === 'function') {
+        wakeLockSentinel.addEventListener('release', () => {
+          wakeLockSentinel = null;
+          if (runner && runner.phase !== 'done' && !runner.paused && !document.hidden) requestWakeLock();
+        });
+      }
     }
   } catch (_) {}
 }
@@ -1440,6 +1475,38 @@ async function migrateActionPackV136() {
     }
   }
   await put('meta', { key: META_KEY, value: { at: nowIso(), added } });
+}
+
+// v1.46 迁移：纠正内置动作被误改成「时间型」等类型错误（如弹力带划船应为次数型）。
+// 只动 builtIn 且与默认包同名的动作，用户自建动作与改名动作一律不碰。
+async function fixBuiltinActionTypesV146() {
+  const META_KEY = 'builtin-action-type-fix-v146';
+  const metaList = await getAll('meta');
+  if (metaList.find(m => m.key === META_KEY)) return;
+  const canonical = new Map(DEFAULT_ACTION_PACK.map(s => [s.name, s]));
+  const exercises = await getAll('exercises');
+  const fixed = [];
+  for (const e of exercises) {
+    // v1.45 遗留的纯视频默认参数（1组/30次/休息40秒）一并纠正为 1组/1次/休息30秒
+    if (e.pureVideo && e.defaultTarget?.sets === 1 && e.defaultTarget?.target === 30 && e.defaultTarget?.restSeconds === 40) {
+      await put('exercises', { ...e, defaultTarget: { ...e.defaultTarget, target: 1, restSeconds: 30 } });
+      fixed.push(`${e.name}（视频默认参数）`);
+      continue;
+    }
+    if (!e.builtIn) continue;
+    const c = canonical.get(e.name);
+    if (!c) continue;
+    if (e.type !== c.type || Boolean(e.leftRight) !== Boolean(c.leftRight)) {
+      await put('exercises', {
+        ...e,
+        type: c.type,
+        leftRight: Boolean(c.leftRight),
+        defaultTarget: { ...(e.defaultTarget || {}), target: c.target }
+      });
+      fixed.push(e.name);
+    }
+  }
+  await put('meta', { key: META_KEY, value: { at: nowIso(), fixed } });
 }
 
 // v1.36：三个默认热身课程，首次播种；同名课程已存在则跳过，绝不覆盖用户自建课程
@@ -2073,12 +2140,12 @@ async function saveExercise(event) {
       notes: $('exerciseNotes').value.trim(),
       cue: $('exerciseCue').value.trim(),
       prepSeconds: clampInt($('exPrepSeconds').value, 0, 30, 5),
-      // v1.26：默认目标参数自动带出；v1.45：纯视频动作默认 1组 / 30秒 / 休息40秒
+      // v1.26：默认目标参数自动带出；v1.46：纯视频动作默认 1组 / 1次 / 休息30秒
       defaultTarget: old?.defaultTarget || (isPure ? {
         sets: 1,
-        target: 30,
+        target: 1,
         weight: 0,
-        restSeconds: 40
+        restSeconds: 30
       } : {
         sets: 3,
         target: type === 'time' ? 30 : 12,
@@ -2334,6 +2401,15 @@ async function showPlanDetail(id) {
   const map = new Map(exercises.map(e => [e.id, e]));
   $('planDetailTitle').textContent = plan.name;
   $('planDetailContent').innerHTML = buildPlanDetailHtml(plan.items || [], map);
+  // v1.46：课表与课程列表共用的查看弹窗，底部「完成 / 开始运动」各占一半
+  const startBtn = $('planDetailStartBtn');
+  if (startBtn) {
+    startBtn.classList.toggle('hidden', !(plan.items || []).length);
+    startBtn.onclick = () => {
+      closeDialog('planDetailDialog');
+      startPlan(plan.id);
+    };
+  }
   openDialog('planDetailDialog');
 }
 
@@ -2836,7 +2912,7 @@ function resumeRunner() {
   if (runner.phase === 'work' && exercise) {
     const hasTempo = Array.isArray(exercise.tempoPhases) && exercise.tempoPhases.length > 0;
     if (hasTempo) startTempoPhase(runner.tempoIndex || 0);
-    else if (!exercise.pureVideo) startPlainTickLoop();
+    else if (!exercise.pureVideo) startPlainTickLoop(true);
   } else if (runner.phase === 'prepare') {
     startCountdownLoop('prepare');
   } else if (runner.phase === 'rest') {
@@ -2850,6 +2926,7 @@ function resumeRunner() {
       // v1.45：续练由点击手势触发，可直接取消静音；playing 后再兜底一次
       freshVideo.addEventListener('playing', () => { try { freshVideo.muted = false; } catch (_) {} }, { once: true });
       try { freshVideo.muted = false; } catch (_) {}
+      applyVideoVolume();
       freshVideo.play().catch(() => {});
       // v1.45：视频播完同样走 advanceAfterSet，纯视频支持多组与组间休息
       freshVideo.onended = () => { if (runner && runner.phase === 'video') advanceAfterSet(); };
@@ -3016,42 +3093,43 @@ function setupRunnerPhase(isFirstStart = false) {
     renderRunner();
     const videoEl = $('runnerVideo');
     if (videoEl) {
-      // v1.45：iOS 只允许在用户手势里播放「有声」视频。倒计时自然结束时没有手势，
-      // 直接 muted=false + play() 会被 Safari 拒绝。改为先静音自动播放（iOS 允许），
-      // 进入 playing 后再取消静音，两条路径（点立即开始 / 自然倒计时）都能自动播放。
+      // v1.46 修复 iOS 自然倒计时结束不播放：
+      // Safari 对「静音自动播放后再自动取消静音」会直接暂停视频，v1.45 的
+      // playing 回调里 unmute 正是自然倒计时路径播不起来的根因。
+      // 新策略：一律先静音自动播放；只有在用户手势上下文里（点「立即开始」/点视频）
+      // 才自动取消静音并全屏。自然倒计时路径保持静音播放，并给一次轻提示。
+      const ios = isIOSDevice();
+      const fromGesture = videoEnterFromGesture || Boolean(navigator.userActivation && navigator.userActivation.isActive);
+      videoEnterFromGesture = false;
       videoEl.muted = true;
-      // v1.45：视频播完走 advanceAfterSet，纯视频也能按组数进入组间休息再播下一组
+      try { videoEl.volume = voiceSettings.videoVolume ?? 1; } catch (_) {}
+      // 视频播完走 advanceAfterSet，纯视频也能按组数进入组间休息再播下一组
       videoEl.onended = () => {
         if (runner && runner.phase === 'video') advanceAfterSet();
       };
-      let unmuted = false;
-      const unmuteOnce = () => {
-        if (unmuted || !videoEl) return;
-        unmuted = true;
-        // 播放已建立，取消静音不再需要用户手势
-        try { videoEl.muted = false; } catch (_) {}
-      };
-      videoEl.addEventListener('playing', () => {
-        unmuteOnce();
-        if (isIOSDevice()) {
-          // iOS 上自动全屏同样需要手势，自然倒计时路径大概率失败；
-          // 失败不影响播放，用户点视频或「全屏」按钮仍可进入全屏。
+      let playingHandled = false;
+      const handlePlaying = () => {
+        if (playingHandled) return;
+        playingHandled = true;
+        try { videoEl.volume = voiceSettings.videoVolume ?? 1; } catch (_) {}
+        if (!ios || fromGesture) {
+          // 安卓 / 用户手势路径：开声音并全屏；只尝试一次，
+          // 避免过去连续多次 requestFullscreen 造成瞬间黑屏。
+          try { videoEl.muted = false; } catch (_) {}
           enterVideoFullscreen(videoEl);
         } else {
-          enterVideoFullscreen(videoEl);
-          setTimeout(() => enterVideoFullscreen(videoEl), 200);
-          setTimeout(() => enterVideoFullscreen(videoEl), 600);
+          showToast('视频已静音自动播放，点一下视频可开声音并全屏');
         }
-      }, { once: true });
-      // 点击视频：取消静音并进入全屏（浏览器拒绝自动全屏时的兜底）
+      };
+      videoEl.addEventListener('playing', handlePlaying, { once: true });
+      // 点击视频：取消静音并进入全屏（iOS 唯一可靠的开声音方式）
       videoEl.addEventListener('click', () => {
-        unmuteOnce();
+        try { videoEl.muted = false; } catch (_) {}
         enterVideoFullscreen(videoEl);
       });
-      videoEl.play().catch(() => {
-        // 极少数环境连静音自动播放都被拒，再试一次；仍失败则提示用户点播放按钮
-        videoEl.muted = true;
-        videoEl.play().catch(() => showToast('若视频未自动播放，请点视频上的播放按钮'));
+      videoEl.play().then(handlePlaying).catch(() => {
+        // 极少数环境连静音自动播放都被拒，提示用户点视频播放按钮
+        showToast('若视频未自动播放，请点视频上的播放按钮');
       });
     } else {
       showToast('该纯视频动作没有视频，已自动跳过');
@@ -3129,15 +3207,24 @@ function setupRunnerPhase(isFirstStart = false) {
   }
 }
 
+// v1.46：计时型动作统一显示「剩余秒数」（从目标倒数到 0）
+function getTimedRemaining() {
+  const item = runner ? currentRunnerItem() : null;
+  const target = Math.max(0, Number(item?.target ?? item?.exercise?.defaultTarget?.target ?? 0) || 0);
+  return Math.max(0, target - (runner?.elapsedSec || 0));
+}
+
 // 更新页面最下方的大倒计时数字
 function updateTempoNumber() {
   const item = runner ? currentRunnerItem() : null;
-  // 计时型显示累计秒数，次数型显示当前节拍剩余秒
+  // 计时型显示剩余秒数，次数型显示当前节拍剩余秒
   const val = item?.exercise?.type === 'time'
-    ? Math.max(0, runner?.elapsedSec || 0)
+    ? getTimedRemaining()
     : Math.max(0, runner?.tempoSecLeft || 0);
   const main = $('runnerNumber');
   if (main) main.textContent = val;
+  const reps = $('repsDone');
+  if (reps && item?.exercise?.type === 'time') reps.textContent = val;
 }
 
 // 简洁节拍：每秒滴一声掌握节奏；一次动作开始前只报纯数字（1、2、3…）
@@ -3185,13 +3272,12 @@ function startTempoPhase(phaseIdx) {
     playTickCue(); // 每秒一声轻滴
     updateTempoNumber();
 
-    // 计时型：按真实秒数累计，并复用计时播报（10 秒 / 过半 / 最后 10 秒 / 到点）
+    // 计时型：按真实秒数累计，大数字从目标倒数到 0，到点自动结算
     if (isTimed) {
       runner.elapsedSec = (runner.elapsedSec || 0) + 1;
       const sec = runner.elapsedSec;
-      const numEl = $('runnerNumber');
-      if (numEl) numEl.textContent = sec;
-      if (targetSec >= 2 && runner.plainCueFired) {
+      updateTempoNumber();
+      if (targetSec >= 1 && runner.plainCueFired) {
         const fired = runner.plainCueFired;
         const cueText = (exercise.cue || '').trim();
         const halfSec = Math.floor(targetSec / 2);
@@ -3217,7 +3303,12 @@ function startTempoPhase(phaseIdx) {
     } else {
       // 一轮节拍走完
       if (isTimed) {
-        // 计时型：一轮节拍结束后继续下一轮，直到累计秒数到达目标（到点不自动结束，保持手动确认）
+        // 计时型：一轮节拍结束后继续下一轮；到点兜底自动结算（正常已在上方处理）
+        if (targetSec > 0 && (runner.elapsedSec || 0) >= targetSec) {
+          stopRunnerTimer();
+          onSideOrSetComplete();
+          return;
+        }
         startTempoPhase(0);
         return;
       }
@@ -3266,7 +3357,7 @@ function beginSideSwitch() {
 }
 
 // 无节拍计时型动作（如平板支撑）：每秒滴一声，按时间节点插播语音
-function startPlainTickLoop() {
+function startPlainTickLoop(keepElapsed = false) {
   stopRunnerTimer();
   if (!runner || runner.phase !== 'work') return;
   const item = currentRunnerItem();
@@ -3276,18 +3367,20 @@ function startPlainTickLoop() {
   const cueText = (exercise?.cue || '').trim();
   const isTimed = exercise?.type === 'time';
 
-  runner.elapsedSec = 0;
-  runner.plainCueFired = { ten: false, half: false, left: false, done: false, lastCueSec: -1 };
+  if (!keepElapsed) runner.elapsedSec = 0;
+  // 续练时不重复播已播过的时间节点，但保留「到点」兜底
+  runner.plainCueFired = { ten: keepElapsed, half: keepElapsed, left: keepElapsed, done: false, lastCueSec: -1 };
+  // v1.46：计时型从目标秒数开始倒数显示
+  updateTempoNumber();
 
   timerHandle = setInterval(() => {
     if (!runner || runner.phase !== 'work') { stopRunnerTimer(); return; }
     runner.elapsedSec = (runner.elapsedSec || 0) + 1;
     playTickCue();
     const sec = runner.elapsedSec;
-    const numEl = $('runnerNumber');
-    if (numEl) numEl.textContent = sec;
+    updateTempoNumber();
 
-    if (!isTimed || targetSec < 2) return;
+    if (!isTimed || targetSec < 1) return;
     const fired = runner.plainCueFired;
     const halfSec = Math.floor(targetSec / 2);
 
@@ -3306,10 +3399,12 @@ function startPlainTickLoop() {
       fired.left = true;
       speak('最后10秒，坚持住', false, 'key');
     }
-    // 到点：提示可完成本组（不自动结束，保持手动流程）
+    // v1.46：到点自动结算本组，进入休息 / 下一组，不再需要手动点完成
     if (!fired.done && sec >= targetSec) {
       fired.done = true;
-      speak('时间到，做得好，可以点完成本组了', false, 'key');
+      stopRunnerTimer();
+      speak('时间到，本组完成', false, 'key');
+      onSideOrSetComplete();
     }
   }, 1000);
 }
@@ -3426,7 +3521,7 @@ function renderRunner() {
       ? '▶'
       : (runner.phase === 'prepare' || runner.phase === 'rest')
       ? runner.remaining
-      : '开始';
+      : (exercise.type === 'time' ? getTimedRemaining() : '开始');
 
   const defaultVal = item.target || exercise.defaultTarget?.target || 12;
 
@@ -3435,10 +3530,10 @@ function renderRunner() {
   if (runner.phase === 'work' && currentPhase) {
     workBottomHtml = `
       <div class="work-bottom">
-        <div class="reps-progress">${exercise.type === 'time' ? `已计时 <b id="repsDone">${runner.elapsedSec || 0}</b> / ${item.target || exercise.defaultTarget?.target || '—'} 秒` : `已完成 <b id="repsDone">${runner.completedRepsInSet}</b> / ${item.target || exercise.defaultTarget?.target || '—'} 次`}${split ? ` · ${runner.sideStage === 'right' ? '右侧' : '左侧'}` : ''}</div>
+        <div class="reps-progress">${exercise.type === 'time' ? `剩余 <b id="repsDone">${getTimedRemaining()}</b> / ${item.target || exercise.defaultTarget?.target || '—'} 秒` : `已完成 <b id="repsDone">${runner.completedRepsInSet}</b> / ${item.target || exercise.defaultTarget?.target || '—'} 次`}${split ? ` · ${runner.sideStage === 'right' ? '右侧' : '左侧'}` : ''}</div>
         <div class="work-countdown-row">
           <button type="button" class="cd-side-btn cd-pause" id="workPauseBtn" title="暂停/继续">⏸</button>
-          <div class="runner-number" id="runnerNumber">${Math.max(0, runner.tempoSecLeft)}</div>
+          <div class="runner-number" id="runnerNumber">${exercise.type === 'time' ? getTimedRemaining() : Math.max(0, runner.tempoSecLeft)}</div>
           <button type="button" class="cd-side-btn cd-stop" id="workStopBtn" title="结束训练">⏹</button>
         </div>
       </div>
@@ -3448,14 +3543,19 @@ function renderRunner() {
   // 工作阶段：有节拍自动结算（无需手动输入）；无节拍才显示输入框和“完成本组”
   let workControlsHtml = '';
   if (runner.phase === 'work' && !hasTempo) {
-    workControlsHtml = `
-      <div class="runner-inputs">${
-        split
-          ? `<label>左侧次数<input id="actualLeft" type="number" min="0" max="9999" value="${defaultVal}" inputmode="numeric"></label><label>右侧次数<input id="actualRight" type="number" min="0" max="9999" value="${defaultVal}" inputmode="numeric"></label>`
-          : `<label>${exercise.type === 'time' ? '完成时长（秒）' : '完成次数'}<input id="actualValue" type="number" min="0" max="9999" value="${defaultVal}" inputmode="numeric"></label><label>重量（kg）<input id="actualWeight" type="number" min="0" max="9999" step="0.5" value="${exercise.defaultTarget?.weight ?? 0}" inputmode="decimal"></label>`
-      }</div>
-      <div class="runner-controls"><button class="main" id="completeSetBtn">完成本组</button></div>
-    `;
+    if (exercise.type === 'time' && !split) {
+      // v1.46：无节拍计时型动作不再手填秒数，大号数字（上方通用 runnerNumber）倒数到 0 后自动结算
+      workControlsHtml = `<div class="reps-progress">剩余 <b id="repsDone">${getTimedRemaining()}</b> / ${item.target || exercise.defaultTarget?.target || '—'} 秒</div>`;
+    } else {
+      workControlsHtml = `
+        <div class="runner-inputs">${
+          split
+            ? `<label>左侧次数<input id="actualLeft" type="number" min="0" max="9999" value="${defaultVal}" inputmode="numeric"></label><label>右侧次数<input id="actualRight" type="number" min="0" max="9999" value="${defaultVal}" inputmode="numeric"></label>`
+            : `<label>${exercise.type === 'time' ? '完成时长（秒）' : '完成次数'}<input id="actualValue" type="number" min="0" max="9999" value="${defaultVal}" inputmode="numeric"></label><label>重量（kg）<input id="actualWeight" type="number" min="0" max="9999" step="0.5" value="${exercise.defaultTarget?.weight ?? 0}" inputmode="decimal"></label>`
+        }</div>
+        <div class="runner-controls"><button class="main" id="completeSetBtn">完成本组</button></div>
+      `;
+    }
   }
 
   $('runnerBody').innerHTML = `
@@ -3486,12 +3586,18 @@ function renderRunner() {
     }
   `;
 
-  // 顶部右上角「重播提示」按钮（原底部重播提示已移至此，所有阶段可用）
+  // v1.46：顶部右上角喇叭改为打开音量设置（重播提示挪进音量面板）
   const cueBtn = $('runnerCueBtn');
-  if (cueBtn) cueBtn.onclick = () => speak(exercise.cue || exercise.notes || exercise.name, true, 'key');
+  if (cueBtn) {
+    cueBtn.title = '音量设置';
+    cueBtn.setAttribute('aria-label', '音量设置');
+    cueBtn.onclick = () => openVolumeDialog(() => speak(exercise.cue || exercise.notes || exercise.name, true, 'key'));
+  }
 
   if (runner.phase === 'prepare') {
     $('skipPrepareBtn').onclick = () => {
+      // v1.46：这是真实用户手势，进入视频时可以开声音并自动全屏
+      videoEnterFromGesture = true;
       runner.phase = exercise.pureVideo ? 'video' : 'work';
       setupRunnerPhase(false);
     };
@@ -4540,11 +4646,16 @@ function bindEvents() {
     if (box.checked) {
       if (!draftPlanItems.some(i => i.exerciseId === id)) {
         const ex = (await getAll('exercises')).find(x => x.id === id);
-        // v1.45：纯视频动作默认 1组 / 30秒；其余沿用动作默认参数
-        draftPlanItems.push({
+        // v1.46：纯视频动作加入课程时固定 1组 / 1次 / 休息30秒（不再沿用旧动作里残留的 30）
+        draftPlanItems.push(ex?.pureVideo ? {
           exerciseId: id,
-          sets: ex?.defaultTarget?.sets ?? (ex?.pureVideo ? 1 : 3),
-          target: ex?.defaultTarget?.target ?? (ex?.pureVideo ? 30 : 12),
+          sets: 1,
+          target: 1,
+          restSeconds: 30
+        } : {
+          exerciseId: id,
+          sets: ex?.defaultTarget?.sets ?? 3,
+          target: ex?.defaultTarget?.target ?? 12,
           restSeconds: ex?.defaultTarget?.restSeconds ?? 45
         });
       }
@@ -4648,6 +4759,31 @@ function bindEvents() {
     playBeep(880, 160, 2);
     showToast('已触发滴滴提示音');
   });
+  // v1.46：音量设置（训练中喇叭与设置页共用）
+  const volOpen = $('btnOpenVolume');
+  if (volOpen) volOpen.addEventListener('click', () => openVolumeDialog());
+  const bindVolumeSlider = (id, valId, key, preview) => {
+    const el = $(id);
+    if (!el) return;
+    el.addEventListener('input', e => {
+      const pct = Number(e.target.value) || 0;
+      voiceSettings[key] = pct / 100;
+      const lab = $(valId); if (lab) lab.textContent = `${pct}%`;
+      saveVoiceSettings();
+      if (preview) preview();
+    });
+  };
+  bindVolumeSlider('speechVolume', 'speechVolumeVal', 'speechVolume');
+  bindVolumeSlider('cueVolume', 'cueVolumeVal', 'cueVolume', () => playBeep(880, 120, 1));
+  bindVolumeSlider('videoVolume', 'videoVolumeVal', 'videoVolume', applyVideoVolume);
+  const volumeReplay = $('volumeReplayCueBtn');
+  if (volumeReplay) volumeReplay.addEventListener('click', () => {
+    unlockAudio();
+    if (volumeReplayFn) volumeReplayFn();
+    else if (voiceSettings.mode === 'beep') playCountCue();
+    else speak('第1次，第2次，第3次，做得很棒。', true, 'key');
+  });
+
   // 语音音色设置
   const voiceModeSel = $('voiceMode');
   const voiceSelect = $('voiceSelect');
@@ -4694,6 +4830,9 @@ function bindEvents() {
       pauseAllVideos();
       // 训练进行中切后台：保存快照，便于回来续练
       if (runner && runner.phase !== 'done' && !runner.paused) saveRunnerSnapshot();
+    } else {
+      // v1.46：切回前台时系统可能已释放唤醒锁，重新申请，避免屏幕随后变黑
+      if (runner && runner.phase !== 'done' && !runner.paused) requestWakeLock();
     }
   });
   window.addEventListener('pagehide', () => {
@@ -4841,6 +4980,7 @@ async function init() {
     await migrateActionPackLatest();
     await migrateBeatHoldColorV134();
     await migrateActionPackV136();
+    await fixBuiltinActionTypesV146();
     await seedDefaultWarmupPlans();
     await populateCategorySelects();
     await renderHome();

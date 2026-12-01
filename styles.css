@@ -447,3 +447,12 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
   input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):not([type="range"]):focus,
   select:focus,textarea:focus{font-size:16px!important}
 }
+
+/* v1.46：课程详情底部「完成 / 开始运动」平分宽度 */
+#planDetailDialog .dialog-actions button{flex:1}
+
+/* v1.46：训练中喇叭按钮呼出的音量面板 */
+.volume-dialog .volume-row{margin:12px 0}
+.volume-dialog .volume-row label{display:flex;justify-content:space-between;font-size:13px;color:#526174;margin-bottom:4px}
+.volume-dialog .volume-row input[type="range"]{width:100%}
+.volume-dialog .volume-note{font-size:12px;color:#7b8798;line-height:1.5}

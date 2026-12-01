@@ -15,7 +15,7 @@
     <div class="brand"><div class="brand-mark">F</div><div><strong>FitLog</strong><small>我的私人运动教练</small></div></div>
     <div class="topbar-actions">
       <button id="helpBtn" class="help-btn" type="button" title="使用说明" aria-label="使用说明">?</button>
-      <span class="version-badge" id="appVersion">v1.45</span>
+      <span class="version-badge" id="appVersion">v1.46</span>
       <button id="installBtn" class="install-btn hidden" type="button">安装</button>
     </div>
   </header>
@@ -181,11 +181,11 @@
           </label>
         </div>
         <p>节拍报数只数数字（1、2、3…），保持类动作每秒滴一声，不再播报“吸气 / 呼气”等描述。</p>
-        <div class="cache-actions"><button id="btnTestBeep" class="small-btn">测试滴滴音</button><button id="btnTestVoice" class="small-btn">试听当前音色</button></div>
+        <div class="cache-actions"><button id="btnTestBeep" class="small-btn">测试滴滴音</button><button id="btnTestVoice" class="small-btn">试听当前音色</button><button id="btnOpenVolume" class="small-btn">音量设置</button></div>
       </div>
       <div class="info-card">
         <b>版本信息</b>
-        <p>FitLog <span id="appVersionData">v1.45</span> · PWA · IndexedDB 本地存储</p>
+        <p>FitLog <span id="appVersionData">v1.46</span> · PWA · IndexedDB 本地存储</p>
         <p id="storageStatus">正在检查本地数据库……</p>
       </div>
     </section>
@@ -568,7 +568,10 @@
       <button type="button" class="icon-btn" data-close="planDetailDialog">×</button>
     </div>
     <div id="planDetailContent"></div>
-    <div class="dialog-actions"><button type="button" class="primary-btn" data-close="planDetailDialog">完成</button></div>
+    <div class="dialog-actions">
+      <button type="button" class="secondary-btn" data-close="planDetailDialog">完成</button>
+      <button type="button" class="primary-btn" id="planDetailStartBtn">开始运动</button>
+    </div>
   </dialog>
 
   <!-- 本周课表：编辑单个时段格子 -->
@@ -670,6 +673,22 @@
     </div>
     <div class="runner-progress"><div id="runnerProgressBar"></div></div>
     <div id="runnerBody" class="runner-body"></div>
+  </dialog>
+
+  <!-- 训练中喇叭按钮呼出的音量设置 -->
+  <dialog id="volumeDialog" class="app-dialog volume-dialog">
+    <div class="dialog-head">
+      <h2>音量设置</h2>
+      <button type="button" class="icon-btn" data-close="volumeDialog">×</button>
+    </div>
+    <p class="volume-note">语音与视频受手机系统音量限制，App 内最高 100%；滴滴提示音可增强到 200%。</p>
+    <div class="volume-row"><label>语音播报 <span id="speechVolumeVal">100%</span></label><input id="speechVolume" type="range" min="0" max="100" step="10" value="100"></div>
+    <div class="volume-row"><label>滴滴提示音 <span id="cueVolumeVal">100%</span></label><input id="cueVolume" type="range" min="0" max="200" step="10" value="100"></div>
+    <div class="volume-row"><label>跟练视频 <span id="videoVolumeVal">100%</span></label><input id="videoVolume" type="range" min="0" max="100" step="10" value="100"></div>
+    <div class="dialog-actions">
+      <button type="button" class="secondary-btn" id="volumeReplayCueBtn">重播提示</button>
+      <button type="button" class="primary-btn" data-close="volumeDialog">完成</button>
+    </div>
   </dialog>
 
   <!-- 恢复训练确认弹窗（退出后再回来时询问是否继续） -->
