@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.56';
+const APP_VERSION = '1.55';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -3811,37 +3811,28 @@ function startPlainTickLoop(keepElapsed = false) {
 function startCountdownLoop(mode) {
   stopRunnerTimer();
   if (!runner || runner.phase !== mode) return;
-  // v1.56（问题196）：iOS Safari 上开剩余动作预览时，1 秒定时器可能被节流/掉帧，
-  // 旧写法每拍只减 1，于是背后倒计时看起来「卡住几秒再跳一下」。
-  // 改为绝对结束时间驱动 + 250ms 轮询：数字始终按真实时间对齐，掉帧后下一拍立即补上；
-  // 只在数字变化时才写 DOM，提示音也只对当前秒播一次，不会补播一串历史滴声。
-  runner.countdownDeadline = Date.now() + Math.max(0, runner.remaining) * 1000;
-  runner.countdownLastSec = runner.remaining;
   timerHandle = setInterval(() => {
-    if (!runner || runner.phase !== mode || runner.paused) {
+    if (!runner || runner.phase !== mode) {
       stopRunnerTimer();
       return;
     }
-    const sec = Math.max(0, Math.ceil((runner.countdownDeadline - Date.now()) / 1000));
-    if (sec === runner.countdownLastSec && sec > 0) return;
-    runner.countdownLastSec = sec;
-    runner.remaining = sec;
+    runner.remaining = Math.max(0, runner.remaining - 1);
     const numEl = $('runnerNumber');
-    if (numEl) numEl.textContent = sec;
+    if (numEl) numEl.textContent = runner.remaining;
 
     // v1.54（问题189）：准备/休息倒计时全程每秒滴一声；最后 3 秒叠加原有强提示与语音报数。
     // 轻滴走 playTickCue（880Hz 短音），音色比报数的双滴更柔，避免全程刺耳。
-    if ((mode === 'prepare' || mode === 'rest') && sec > 0) {
-      if (sec <= 3) {
+    if ((mode === 'prepare' || mode === 'rest') && runner.remaining > 0) {
+      if (runner.remaining <= 3) {
         if (mode === 'rest') playRestTickCue();
         else playBeep(760, 120, 1);
-        speakCount(String(sec));
+        speakCount(String(runner.remaining));
       } else {
         playTickCue();
       }
     }
 
-    if (sec <= 0) {
+    if (runner.remaining <= 0) {
       stopRunnerTimer();
       if (mode === 'prepare') {
         const curEx = currentRunnerItem()?.exercise;
@@ -3864,7 +3855,7 @@ function startCountdownLoop(mode) {
         applyPendingAdvance();
       }
     }
-  }, 250);
+  }, 1000);
 }
 
 // v1.52（问题177）：休息界面「剩余动作预览」。
@@ -4486,39 +4477,12 @@ function closeRunner() {
 }
 
 // 历史与备份
-// v1.56（问题195）：训练历史默认只显示 10 条，点「加载更多」每次追加 10 条。
-// 统计数据仍按全部记录计算；切换页面/刷新后重新从 10 条开始。
-const HISTORY_PAGE_SIZE = 10;
-let historyVisibleCount = HISTORY_PAGE_SIZE;
-let historyAllSessions = [];
-let historyMoodMap = null;
-
 async function renderHistory() {
   const sessions = (await getAll('sessions')).sort((a, b) => new Date(b.startedAt) - new Date(a.startedAt));
-  const moodMap = await buildSessionMoodMap();
-  historyAllSessions = sessions;
-  historyMoodMap = moodMap;
-  historyVisibleCount = HISTORY_PAGE_SIZE;
   $('historyTotal').textContent = sessions.length;
   $('historyMinutes').textContent = Math.round(sessions.reduce((sum, s) => sum + (s.durationSeconds || 0), 0) / 60);
-  renderHistoryList();
-}
-
-function renderHistoryList() {
-  const shown = historyAllSessions.slice(0, historyVisibleCount);
-  $('historyList').innerHTML = shown.length
-    ? shown.map(s => sessionCardHtml(s, historyMoodMap)).join('')
-    : '<div class="list-card empty-state">还没有训练记录。</div>';
-  const remain = Math.max(0, historyAllSessions.length - shown.length);
-  const moreWrap = $('historyMoreWrap');
-  if (moreWrap) moreWrap.classList.toggle('hidden', remain === 0);
-  const remainEl = $('historyRemainCount');
-  if (remainEl) remainEl.textContent = remain;
-  const moreBtn = $('historyLoadMoreBtn');
-  if (moreBtn) moreBtn.onclick = () => {
-    historyVisibleCount += HISTORY_PAGE_SIZE;
-    renderHistoryList();
-  };
+  const moodMap = await buildSessionMoodMap();
+  $('historyList').innerHTML = sessions.length ? sessions.map(s => sessionCardHtml(s, moodMap)).join('') : '<div class="list-card empty-state">还没有训练记录。</div>';
 }
 
 async function showSessionDetail(id) {

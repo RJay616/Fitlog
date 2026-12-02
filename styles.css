@@ -85,9 +85,6 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
 .filter-row select{max-width:125px}
 
 .stack-list{display:grid;gap:10px}
-/* v1.56（问题195）：训练历史分页「加载更多」 */
-.history-more-wrap{display:flex;justify-content:center;margin:14px 0 4px}
-.history-more-wrap .small-btn{padding:9px 18px;font-size:13px;font-weight:700;color:var(--blue);border-color:var(--blue)}
 .item-card,.list-card{background:#fff;border:1px solid var(--line);border-radius:16px;padding:14px}
 .item-top{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}
 .item-card h3{font-size:14px;margin:0 0 5px}
@@ -263,11 +260,6 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
 .runner-preview-card .muted{color:#9dc9dd}
 .runner-preview-card .runner-preview-close{width:100%;margin-top:14px;background:linear-gradient(180deg,rgba(40,140,190,.55),rgba(20,80,130,.55));border:1px solid rgba(150,235,255,.6);color:#eaffff;box-shadow:0 0 14px rgba(80,200,255,.22)}
 @keyframes hudIn{from{opacity:0;transform:translateY(26px) scale(.98)}to{opacity:1;transform:none}}
-/* v1.56（问题196）：iOS 上关闭浮层实时模糊，降低合成开销，避免背后倒计时掉帧；科幻玻璃观感保留 */
-@supports (-webkit-touch-callout: none) {
-  .runner-preview-card{-webkit-backdrop-filter:none;backdrop-filter:none;background:linear-gradient(160deg,rgba(10,40,70,.68),rgba(6,22,42,.6))}
-  .video-fs-tip{-webkit-backdrop-filter:none;backdrop-filter:none}
-}
 /* v1.55（问题192）：纯视频静音播放时的「一键全屏有声」提示 */
 .video-fs-tip{position:fixed;z-index:65;left:50%;bottom:calc(14px + env(safe-area-inset-bottom));transform:translateX(-50%);width:min(330px,90vw);background:linear-gradient(150deg,rgba(12,42,72,.92),rgba(8,26,48,.9));border:1px solid rgba(130,225,255,.6);border-radius:14px;padding:12px 34px 12px 14px;color:#e9fbff;text-align:center;box-shadow:0 0 22px rgba(70,200,255,.28),inset 0 0 26px rgba(80,200,255,.08);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);animation:vftIn .28s ease}
 .video-fs-tip .vft-title{font-size:13px;font-weight:800;letter-spacing:.5px}
@@ -319,7 +311,6 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
 .help-sec-title{font-size:15px;font-weight:700;color:var(--ink);margin:0 0 8px}
 .help-declare{margin:0 0 16px;padding:12px;background:#f0f4f9;border-radius:12px;color:#455468;line-height:1.75}
 .help-declare .help-sec-text{margin:0}
-.help-declare .help-sec-text strong{font-weight:800}
 .help-section{padding:0 2px}
 .help-list{margin:0;padding-left:20px}
 .help-list li{margin-bottom:8px;line-height:1.7}
