@@ -245,16 +245,28 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
 .reps-progress b{color:var(--blue);font-size:33px;line-height:1.1}
 .reps-progress .reps-total{color:inherit;font-size:33px;line-height:1.1}
 .runner-video{width:100%;max-width:360px;max-height:175px;border-radius:14px;background:#0f172a;margin:0 auto 12px;display:block}
-/* v1.52（问题177）：休息时的剩余动作预览浮层（只读，不影响倒计时） */
-.runner-preview-overlay{position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;padding:20px;background:#0f172a3d}
-.runner-preview-card{width:min(430px,100%);max-height:78vh;overflow:auto;background:#ffffffd9;-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);border:1px solid #ffffffb3;border-radius:20px;padding:18px 18px calc(16px + env(safe-area-inset-bottom));box-shadow:0 14px 44px #0f172a3d;text-align:left}
-.runner-preview-card h3{font-size:19px;margin:0 0 5px;color:var(--navy)}
-.runner-preview-card .rp-summary{font-size:12px;color:var(--muted);line-height:1.5;margin:0 0 12px}
-.runner-preview-card .rp-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 2px;border-bottom:1px solid var(--line);font-size:14px}
+/* v1.55（问题193）：科幻风格透明 HUD——低不透明度深色玻璃 + 发光边框 + 扫描线；
+   卡片靠下放置并限制高度，背后的休息倒计时保持可见 */
+.runner-preview-overlay{position:fixed;inset:0;z-index:60;display:flex;align-items:flex-end;justify-content:center;padding:20px;padding-bottom:calc(12px + env(safe-area-inset-bottom));background:linear-gradient(180deg,rgba(4,18,34,.02),rgba(4,18,34,.14));pointer-events:none}
+.runner-preview-card{pointer-events:auto;position:relative;width:min(430px,100%);max-height:60vh;overflow:auto;background:linear-gradient(160deg,rgba(10,40,70,.5),rgba(6,22,42,.42));-webkit-backdrop-filter:blur(2px) saturate(1.2);backdrop-filter:blur(2px) saturate(1.2);border:1px solid rgba(130,225,255,.62);border-radius:10px;padding:16px 18px calc(14px + env(safe-area-inset-bottom));box-shadow:0 0 24px rgba(60,190,255,.26),inset 0 0 34px rgba(80,200,255,.09);text-align:left;color:#e8fbff;animation:hudIn .28s cubic-bezier(.2,.8,.2,1)}
+.runner-preview-card::before{content:'';position:absolute;inset:0;pointer-events:none;border-radius:inherit;background:repeating-linear-gradient(0deg,rgba(150,235,255,.05) 0 1px,transparent 1px 5px)}
+.runner-preview-card::after{content:'';position:absolute;left:12px;right:12px;top:0;height:2px;pointer-events:none;background:linear-gradient(90deg,transparent,rgba(160,240,255,.9),transparent);box-shadow:0 0 12px rgba(120,220,255,.8)}
+.runner-preview-card h3{font-size:17px;margin:0 0 5px;color:#bdf0ff;letter-spacing:2px;text-shadow:0 0 12px rgba(90,210,255,.7)}
+.runner-preview-card .rp-summary{font-size:12px;color:#a9d9ee;line-height:1.5;margin:0 0 12px}
+.runner-preview-card .rp-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:9px 2px;border-bottom:1px solid rgba(130,225,255,.18);font-size:14px}
 .runner-preview-card .rp-row:last-child{border-bottom:0}
-.runner-preview-card .rp-row b{color:var(--ink);font-weight:750}
-.runner-preview-card .rp-row small{color:var(--muted);white-space:nowrap}
-.runner-preview-close{width:100%;margin-top:14px}
+.runner-preview-card .rp-row b{color:#e8fbff;font-weight:750;text-shadow:0 0 8px rgba(120,220,255,.35)}
+.runner-preview-card .rp-row small{color:#a9d9ee;white-space:nowrap}
+.runner-preview-card .muted{color:#9dc9dd}
+.runner-preview-card .runner-preview-close{width:100%;margin-top:14px;background:linear-gradient(180deg,rgba(40,140,190,.55),rgba(20,80,130,.55));border:1px solid rgba(150,235,255,.6);color:#eaffff;box-shadow:0 0 14px rgba(80,200,255,.22)}
+@keyframes hudIn{from{opacity:0;transform:translateY(26px) scale(.98)}to{opacity:1;transform:none}}
+/* v1.55（问题192）：纯视频静音播放时的「一键全屏有声」提示 */
+.video-fs-tip{position:fixed;z-index:65;left:50%;bottom:calc(14px + env(safe-area-inset-bottom));transform:translateX(-50%);width:min(330px,90vw);background:linear-gradient(150deg,rgba(12,42,72,.92),rgba(8,26,48,.9));border:1px solid rgba(130,225,255,.6);border-radius:14px;padding:12px 34px 12px 14px;color:#e9fbff;text-align:center;box-shadow:0 0 22px rgba(70,200,255,.28),inset 0 0 26px rgba(80,200,255,.08);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);animation:vftIn .28s ease}
+.video-fs-tip .vft-title{font-size:13px;font-weight:800;letter-spacing:.5px}
+.video-fs-tip .vft-sub{font-size:11px;color:#a9d9ee;margin:3px 0 9px}
+.video-fs-tip .vft-btn{border:1px solid rgba(160,240,255,.75);border-radius:10px;background:linear-gradient(180deg,rgba(40,150,200,.75),rgba(20,90,150,.75));color:#fff;font-size:13px;font-weight:800;padding:9px 16px;box-shadow:0 0 14px rgba(80,210,255,.3)}
+.video-fs-tip .vft-close{position:absolute;top:6px;right:8px;border:0;background:transparent;color:#9fd8ee;font-size:20px;line-height:1;padding:2px 6px}
+@keyframes vftIn{from{opacity:0;transform:translate(-50%,16px)}to{opacity:1;transform:translate(-50%,0)}}
 .tempo-banner{background:linear-gradient(135deg,#1e3a8a,#2563eb);color:#fff;border-radius:18px;padding:14px 16px;max-width:400px;margin:10px auto 14px;box-shadow:0 8px 20px #2563eb26}
 .tempo-banner.rest-mode{background:linear-gradient(135deg,#0f766e,#14b8a6)}
 .tempo-banner.prep-mode{background:linear-gradient(135deg,#b45309,#f59e0b)}
@@ -368,6 +380,9 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
 /* v1.39：当前查看标签 + 横屏按钮同一行 */
 .weekly-label-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:2px 0 8px}
 .weekly-label-bar .weekly-week-label{margin:0}
+/* v1.55（问题191）：沿用上周课表勾选框 */
+.weekly-copy-last{display:inline-flex;align-items:center;gap:5px;flex:0 0 auto;font-size:11px;font-weight:700;color:#42546a;white-space:nowrap;cursor:pointer;background:#f8fafc;border:1px solid var(--line);border-radius:9px;padding:6px 9px}
+.weekly-copy-last input{width:14px;height:14px;accent-color:var(--blue);cursor:pointer;margin:0}
 .weekly-label-bar .small-btn{flex:0 0 auto}
 .weekly-table-wrap{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:8px}
 .weekly-table{width:100%;border-collapse:collapse;table-layout:fixed;min-width:880px;font-size:11px}

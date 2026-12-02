@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.54';
+const APP_VERSION = '1.55';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -168,6 +168,8 @@ let wakeLockSentinel = null;
 // v1.46：标记本次进入视频阶段是否来自用户手势（点「立即开始」/点视频），
 // 自然倒计时结束时为 false，iOS 上保持静音播放，避免被 Safari 自动暂停
 let videoEnterFromGesture = false;
+// v1.55（问题192）：本次训练是否已弹过「全屏有声」快捷提示
+let videoFsTipShown = false;
 
 // 音频与语音状态
 let audioCtx = null;
@@ -293,6 +295,8 @@ const WEEK_SLOTS = [
   { key: 'evening', label: '晚上' }
 ];
 let weeklyViewWeekStart = null;
+// v1.55（问题191）：当前查看周是否已沿用上周课表；切换到别的周自动取消勾选
+let weeklyCopiedFromWeek = null;
 
 function isoDateLocal(d) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -384,6 +388,31 @@ async function switchWeeklyWeek(weekStart, createIfMissing = false) {
   }
   weeklyViewWeekStart = weekStart;
   await renderWeeklyTable();
+}
+
+// v1.55（问题191）：沿用上周课表——把「上一周」的所有格子复制到当前查看周。
+// 只复制课表格子内容（文字 + 课程列表），不动历史周、课程与训练记录。
+async function copyLastWeekToCurrent() {
+  const target = await ensureWeeklyViewWeek();
+  const source = addDaysToDate(target, -7);
+  const schedule = await getWeeklySchedule();
+  const srcCells = schedule.weeks[source]?.cells || {};
+  const filled = Object.keys(srcCells).filter(k => {
+    const c = srcCells[k];
+    return c && (c.text || (Array.isArray(c.planIds) && c.planIds.length) || c.planId);
+  });
+  if (!filled.length) { showToast('上一周没有可沿用的课表安排'); return false; }
+  const curCells = schedule.weeks[target]?.cells || {};
+  const hasCurrent = Object.keys(curCells).some(k => {
+    const c = curCells[k];
+    return c && (c.text || (Array.isArray(c.planIds) && c.planIds.length) || c.planId);
+  });
+  if (hasCurrent && !confirm(`当前周已有安排，沿用 ${source} 那周会覆盖，是否继续？`)) return false;
+  const copied = {};
+  filled.forEach(k => { copied[k] = JSON.parse(JSON.stringify(srcCells[k])); });
+  await saveWeekCells(target, copied);
+  weeklyCopiedFromWeek = target;
+  return true;
 }
 
 const weeklyCellKey = (day, slot) => `${day}-${slot}`;
@@ -2876,6 +2905,9 @@ async function renderWeeklyTable() {
   // v1.39：label 移到工具栏上方独立容器，横屏按钮在其右侧；label 不再显示具体日期
   const label = $('weeklyWeekLabel');
   if (label) label.innerHTML = `当前查看：<b>${weekLabel(weekStart, schedule.currentWeekStart)}</b>`;
+  // v1.55（问题191）：勾选状态跟随当前查看周，切换周次后自动取消
+  const useLast = $('weeklyUseLastWeek');
+  if (useLast) useLast.checked = weeklyCopiedFromWeek === weekStart;
   wrap.innerHTML = `<table class="weekly-table weekly-table-transpose">${head}<tbody>${WEEK_SLOTS.map(slotRow).join('')}${muscleRow}</tbody></table>`;
   preloadWeeklyShare(); // 课表渲染后后台预生成，点导出时零 await
 }
@@ -3369,6 +3401,8 @@ async function startPlan(id) {
 
 // 公共：用给定动作项启动训练执行器（课程训练与单动作训练共用）
 async function launchRunner(planId, planName, items) {
+  closeVideoFullscreenTip(); // v1.55（问题192）：每次训练重置全屏提示
+  videoFsTipShown = false;
   const firstEx = items[0].exercise;
   const firstPure = Boolean(firstEx.pureVideo);
   const prepSec = clampInt(firstEx.prepSeconds, 0, 30, firstPure ? 10 : 5);
@@ -3479,11 +3513,12 @@ function setupRunnerPhase(isFirstStart = false, opts = {}) {
           unmuteOnStart: fromGesture,
           fullscreenOnStart: fromGesture,
           onEnded: () => { if (runner && runner.phase === 'video') advanceAfterSet(); },
-          onAutoplayTip: () => showToast('视频已静音自动播放，点一下视频可开声音并全屏')
+          onAutoplayTip: () => showVideoFullscreenTip()
         });
-      } else if (!fromGesture && videoEl.muted && isIOSDevice()) {
-        showToast('视频已静音自动播放，点一下视频可开声音并全屏');
       }
+      // v1.55（问题192）：非用户手势进入时视频处于静音、也无法自动全屏，
+      // 弹出带快捷全屏按钮的提示；本次训练只弹一次，不打断播放与后续流程。
+      if (!fromGesture) showVideoFullscreenTip();
     } else {
       showToast('该纯视频动作没有视频，已自动跳过');
       setTimeout(() => {
@@ -3861,6 +3896,47 @@ function openRemainingPreview() {
 
 function closeRemainingPreview() {
   const el = $('runnerRemainingPreview');
+  if (el) el.remove();
+}
+
+// v1.55（问题192）：纯视频静音自动播放时，给一个「一键全屏有声」的快捷提示。
+// iOS 不允许网页自动开声/全屏，必须借真实点击手势；浮层挂在训练 dialog 内部，
+// 不会被 top-layer 遮挡，也不影响视频继续播放。
+function showVideoFullscreenTip() {
+  if (videoFsTipShown) return;
+  const runnerDialog = $('runnerDialog');
+  if (!runnerDialog || $('videoFullscreenTip')) return;
+  videoFsTipShown = true;
+  const tip = document.createElement('div');
+  tip.id = 'videoFullscreenTip';
+  tip.className = 'video-fs-tip';
+  tip.innerHTML = `
+    <div class="vft-title">🔊 视频正在静音播放</div>
+    <div class="vft-sub">点一下全屏，即可有声跟练</div>
+    <button type="button" class="vft-btn" id="videoFsTipBtn">⛶ 全屏有声播放</button>
+    <button type="button" class="vft-close" id="videoFsTipClose" aria-label="关闭提示">×</button>
+  `;
+  runnerDialog.appendChild(tip);
+  const btn = $('videoFsTipBtn');
+  if (btn) btn.onclick = () => {
+    const video = $('runnerVideo');
+    if (video) {
+      try {
+        video.muted = false;
+        video.removeAttribute('muted');
+        video.volume = voiceSettings.videoVolume ?? 1;
+      } catch (_) {}
+      if (video.paused) video.play().catch(() => {});
+      enterVideoFullscreen(video);
+    }
+    closeVideoFullscreenTip();
+  };
+  const closeBtn = $('videoFsTipClose');
+  if (closeBtn) closeBtn.onclick = closeVideoFullscreenTip;
+}
+
+function closeVideoFullscreenTip() {
+  const el = $('videoFullscreenTip');
   if (el) el.remove();
 }
 
@@ -4343,6 +4419,7 @@ function stopRunnerTimer() {
 
 async function finishSession(openMood = false) {
   if (!runner) return;
+  closeVideoFullscreenTip(); // v1.55（问题192）
   closeRemainingPreview(); // v1.52（问题177）
   stopRunnerTimer();
   stopRunnerClock();
@@ -4370,6 +4447,7 @@ async function finishSession(openMood = false) {
 
 function closeRunner() {
   stopRunnerClock();
+  closeVideoFullscreenTip(); // v1.55（问题192）
   closeRemainingPreview(); // v1.53（问题184）：退出训练时收起剩余动作预览，避免残留
   if (!runner) {
     stopAllVideos();
@@ -4989,6 +5067,15 @@ function bindEvents() {
   });
   $('weeklyCellSaveBtn').addEventListener('click', saveWeeklyCell);
   $('weeklyCellClearBtn').addEventListener('click', clearWeeklyCell);
+  // v1.55（问题191）：勾选「用上周课表」→ 复制上一周安排到当前查看周
+  const useLastWeek = $('weeklyUseLastWeek');
+  if (useLastWeek) useLastWeek.addEventListener('change', async event => {
+    if (!event.target.checked) return;
+    const ok = await copyLastWeekToCurrent();
+    if (!ok) { event.target.checked = false; return; }
+    await renderWeeklyTable();
+    showToast('已沿用上周课表');
+  });
   // v1.52（问题181）：同一时段添加多个课程
   const addWeeklyPlanBtn = $('weeklyCellAddPlanBtn');
   if (addWeeklyPlanBtn) addWeeklyPlanBtn.addEventListener('click', () => {
@@ -5051,6 +5138,7 @@ function bindEvents() {
     const ws = await ensureWeeklyViewWeek();
     if (!confirm(`确定清空 ${ws} 这一周的所有安排吗？历史其他周不受影响。`)) return;
     await saveWeekCells(ws, {});
+    weeklyCopiedFromWeek = null;
     await renderWeeklyTable();
     showToast('当前周课表已清空');
   });
