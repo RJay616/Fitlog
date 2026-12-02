@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.50';
+const APP_VERSION = '1.51';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -163,11 +163,17 @@ let savingExercise = false;
 let draftExerciseVideoBlob = null;
 let draftVideoObjectUrl = null;
 let runnerVideoObjectUrl = null;
+// v1.51：当前 runnerVideo 元素已加载的动作 id（用于全程复用同一元素时判断是否需要换源）
+let runnerVideoExerciseId = null;
 let detailVideoObjectUrl = null;
 let wakeLockSentinel = null;
 // v1.46：标记本次进入视频阶段是否来自用户手势（点「立即开始」/点视频），
 // 自然倒计时结束时为 false，iOS 上保持静音播放，避免被 Safari 自动暂停
 let videoEnterFromGesture = false;
+// v1.51：本次训练用户是否已在真实手势里给视频开过声。
+// iOS 的声音授权绑定在 video 元素上；一旦用户点过「开声」，后续全程复用同一元素并保持有声。
+// 值仅在一次训练会话内有效，开始新训练时重置。
+let videoSoundUnlocked = false;
 
 // 音频与语音状态
 let audioCtx = null;
@@ -1306,6 +1312,9 @@ function enterVideoFullscreen(videoEl) {
 function bindPureVideoAutoplay(videoEl, { loop = false, unmuteOnStart = false, fullscreenOnStart = false, forceMuted = false, onEnded = null, onAutoplayTip = null } = {}) {
   if (!videoEl) return;
   const ios = isIOSDevice();
+  // v1.51：用户此前已在真实手势里开过声（videoSoundUnlocked），且复用的是同一个已授权元素，
+  // 则不再强制静音——iOS 对已授权元素允许后续有声播放，这是「点一次全程有声」的关键。
+  const soundUnlocked = videoSoundUnlocked === true;
   // 防止 iOS 自动弹原生全屏而中断播放；三处属性都设，兼容老 WebView
   videoEl.playsInline = true;
   videoEl.setAttribute('playsinline', '');
@@ -1315,7 +1324,8 @@ function bindPureVideoAutoplay(videoEl, { loop = false, unmuteOnStart = false, f
 
   // iOS 上非手势自动播放必须静音；用户手势进入时才按选项开声。
   // forceMuted：准备阶段预览专用，安卓也保持静音，避免和要领语音抢声音。
-  videoEl.muted = forceMuted || (ios ? !unmuteOnStart : false);
+  // v1.51：已开声则覆盖 forceMuted 与 iOS 静音限制，保持有声。
+  videoEl.muted = !soundUnlocked && (forceMuted || (ios ? !unmuteOnStart : false));
   if (videoEl.muted) videoEl.setAttribute('muted', '');
   else videoEl.removeAttribute('muted');
 
@@ -1326,7 +1336,7 @@ function bindPureVideoAutoplay(videoEl, { loop = false, unmuteOnStart = false, f
     if (startedHandled) return;
     startedHandled = true;
     try { videoEl.volume = voiceSettings.videoVolume ?? 1; } catch (_) {}
-    if (unmuteOnStart) {
+    if (unmuteOnStart || soundUnlocked) {
       try { videoEl.muted = false; videoEl.removeAttribute('muted'); } catch (_) {}
     }
     if (fullscreenOnStart) enterVideoFullscreen(videoEl);
@@ -1385,6 +1395,8 @@ function bindPureVideoAutoplay(videoEl, { loop = false, unmuteOnStart = false, f
 
   // 用户主动点视频：开声音并全屏（iOS 上这是开声的唯一可靠方式）
   videoEl.onclick = () => {
+    // v1.51：这是真实手势，标记为「已开声」，本次训练后续视频全程有声
+    videoSoundUnlocked = true;
     try {
       videoEl.muted = false;
       videoEl.removeAttribute('muted');
@@ -1406,6 +1418,8 @@ function handoffPrepareVideoToRun(videoEl, { fromGesture = false, onEnded = null
     try { videoEl.currentTime = 0; } catch (_) {}
     videoEl.onended = typeof onEnded === 'function' ? onEnded : null;
     videoEl.onclick = () => {
+      // v1.51：真实点击视频 = 开声授权，本次训练后续视频全程有声
+      videoSoundUnlocked = true;
       try {
         videoEl.muted = false;
         videoEl.removeAttribute('muted');
@@ -1414,8 +1428,11 @@ function handoffPrepareVideoToRun(videoEl, { fromGesture = false, onEnded = null
       } catch (_) {}
       enterVideoFullscreen(videoEl);
     };
+    // v1.51：用户是否已在本训练里开过声（复用的是同一个已授权元素）
+    const soundUnlocked = videoSoundUnlocked === true;
     if (fromGesture) {
-      // 真实点击「立即开始」：同步手势栈里开声 + 全屏
+      // 真实点击「立即开始/开声全屏开始」：同步手势栈里开声 + 全屏，并记住授权
+      videoSoundUnlocked = true;
       try {
         videoEl.muted = false;
         videoEl.removeAttribute('muted');
@@ -1423,8 +1440,27 @@ function handoffPrepareVideoToRun(videoEl, { fromGesture = false, onEnded = null
       } catch (_) {}
       if (videoEl.paused) videoEl.play().catch(() => {});
       enterVideoFullscreen(videoEl);
+    } else if (soundUnlocked) {
+      // v1.51：已授权过的同一元素，自然倒计时结束也保持有声（全程不用再点）
+      try {
+        videoEl.muted = false;
+        videoEl.removeAttribute('muted');
+        videoEl.volume = voiceSettings.videoVolume ?? 1;
+      } catch (_) {}
+      if (videoEl.paused) {
+        const p = videoEl.play();
+        if (p && typeof p.catch === 'function') {
+          p.catch(() => {
+            // 极少数设备仍拒绝有声：降级静音，保证画面不中断
+            try { videoEl.muted = true; videoEl.setAttribute('muted', ''); } catch (_) {}
+            setTimeout(() => { if (videoEl.isConnected && videoEl.paused) videoEl.play().catch(() => {}); }, 300);
+          });
+        }
+      }
+      // 已全屏的元素换源后通常保持全屏；若未全屏则尝试（无手势时可能被拒，不影响播放）
+      try { if (!isVideoFullscreen(videoEl)) enterVideoFullscreen(videoEl); } catch (_) {}
     } else {
-      // 自然倒计时结束：保持静音自动播放（iOS 唯一可靠路径）
+      // 未开过声：保持静音自动播放（iOS 唯一可靠路径，等同 v1.50）
       try {
         videoEl.muted = true;
         videoEl.setAttribute('muted', '');
@@ -3173,6 +3209,9 @@ async function startPlan(id) {
 
 // 公共：用给定动作项启动训练执行器（课程训练与单动作训练共用）
 async function launchRunner(planId, planName, items) {
+  // v1.51：每次开始新训练重置「已开声」授权，避免上一次的声音状态带进来
+  videoSoundUnlocked = false;
+  videoEnterFromGesture = false;
   const firstEx = items[0].exercise;
   const firstPure = Boolean(firstEx.pureVideo);
   const prepSec = clampInt(firstEx.prepSeconds, 0, 30, firstPure ? 10 : 5);
@@ -3625,7 +3664,11 @@ function renderRunner(opts = {}) {
   if (!runner) return;
   // v1.50：preserveVideo=true 时保留当前正在播放的 video 元素（准备→正式视频交接用），
   // 绝不撤销 blob URL、不重建 DOM，避免 iOS 自动播放失败与视频中断。
-  const preserveVideo = opts.preserveVideo === true;
+  // v1.51：一旦用户开过声（videoSoundUnlocked），纯视频动作全程复用同一个 video 元素——
+  // iOS 的有声播放授权绑定在元素上，换元素就失效；换动作时只换 src，不销毁元素。
+  const item0 = currentRunnerItem();
+  const isPureVideo0 = Boolean(item0?.exercise?.pureVideo);
+  const preserveVideo = opts.preserveVideo === true || (isPureVideo0 && videoSoundUnlocked);
   const existingVideo = preserveVideo ? $('runnerVideo') : null;
   if (!runnerClockTimer) startRunnerClock();
   const item = currentRunnerItem();
@@ -3637,7 +3680,23 @@ function renderRunner(opts = {}) {
   const isPureVideo = Boolean(exercise.pureVideo);
   let videoHtml = '';
   if (existingVideo) {
-    // 保留旧 video：放占位符，innerHTML 之后原样插回（播放状态/缓冲全部保留）
+    // 复用已存在的 video 元素：仅在「换动作」时换 src，同一动作的各组之间完全不动
+    if (runnerVideoExerciseId !== exercise.id) {
+      let nextSrc = '';
+      if (exercise.videoBlob) {
+        if (runnerVideoObjectUrl) URL.revokeObjectURL(runnerVideoObjectUrl);
+        runnerVideoObjectUrl = URL.createObjectURL(exercise.videoBlob);
+        nextSrc = runnerVideoObjectUrl;
+      } else if (exercise.videoUrl) {
+        if (runnerVideoObjectUrl) { URL.revokeObjectURL(runnerVideoObjectUrl); runnerVideoObjectUrl = null; }
+        nextSrc = exercise.videoUrl;
+      }
+      runnerVideoExerciseId = exercise.id;
+      if (nextSrc) {
+        try { existingVideo.src = nextSrc; existingVideo.load(); } catch (_) {}
+      }
+    }
+    // 放占位符，innerHTML 之后原样插回（播放状态/缓冲/声音授权全部保留）
     videoHtml = '<div id="runnerVideoSlot"></div>';
   } else {
     if (runnerVideoObjectUrl) {
@@ -3651,6 +3710,7 @@ function renderRunner(opts = {}) {
     } else if (exercise.videoUrl) {
       videoSrc = exercise.videoUrl;
     }
+    runnerVideoExerciseId = exercise.id;
     // v1.45：纯视频在 prepare 与 video 阶段都先带 muted，保证 autoplay 在 iOS 能静音启动；
     // 进入 playing 后再由 setupRunnerPhase 取消静音，避免倒计时自然结束时自动播放被拒（问题161）。
     const pureVideoMuted = isPureVideo ? ' muted' : '';
@@ -3755,7 +3815,9 @@ function renderRunner(opts = {}) {
     ${workControlsHtml}
     ${workBottomHtml}
     ${runner.phase === 'prepare'
-      ? `<div class="runner-controls"><button class="alt" id="skipPrepareBtn">立即开始</button></div>`
+      ? isPureVideo
+        ? `<div class="runner-controls"><button class="main" id="skipPrepareBtn">🔊 开声全屏开始</button></div>`
+        : `<div class="runner-controls"><button class="alt" id="skipPrepareBtn">立即开始</button></div>`
       : runner.phase === 'video'
         ? `<div class="runner-controls"><button class="alt" id="replayVideoBtn">重播视频</button><button class="alt" id="fullscreenVideoBtn">⛶ 全屏</button><button class="main" id="nextVideoBtn">下一个动作</button></div>`
         : runner.phase === 'rest'
@@ -3785,6 +3847,8 @@ function renderRunner(opts = {}) {
     $('skipPrepareBtn').onclick = () => {
       // v1.46：这是真实用户手势，进入视频时可以开声音并自动全屏
       videoEnterFromGesture = true;
+      // v1.51：点「开声全屏开始」即视为授权，本次训练后续视频全程有声
+      if (exercise.pureVideo) videoSoundUnlocked = true;
       runner.phase = exercise.pureVideo ? 'video' : 'work';
       // v1.50：同样复用准备阶段的 video，只在真实手势里开声 + 全屏
       setupRunnerPhase(false, { fromPrepareVideo: exercise.pureVideo === true });
@@ -4081,6 +4145,9 @@ async function finishSession(openMood = false) {
   clearRunnerSnapshot();
   hideResumeFloat();
   stopAllVideos();
+  // v1.51：训练结束重置视频复用状态，避免影响下一次训练
+  videoSoundUnlocked = false;
+  runnerVideoExerciseId = null;
   cancelSpeech();
   await releaseWakeLock();
   const ended = Date.now();
