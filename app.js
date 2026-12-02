@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.53';
+const APP_VERSION = '1.54';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -3785,10 +3785,16 @@ function startCountdownLoop(mode) {
     const numEl = $('runnerNumber');
     if (numEl) numEl.textContent = runner.remaining;
 
-    if ((mode === 'prepare' || mode === 'rest') && runner.remaining > 0 && runner.remaining <= 3) {
-      if (mode === 'rest') playRestTickCue();
-      else playBeep(760, 120, 1);
-      speakCount(String(runner.remaining));
+    // v1.54（问题189）：准备/休息倒计时全程每秒滴一声；最后 3 秒叠加原有强提示与语音报数。
+    // 轻滴走 playTickCue（880Hz 短音），音色比报数的双滴更柔，避免全程刺耳。
+    if ((mode === 'prepare' || mode === 'rest') && runner.remaining > 0) {
+      if (runner.remaining <= 3) {
+        if (mode === 'rest') playRestTickCue();
+        else playBeep(760, 120, 1);
+        speakCount(String(runner.remaining));
+      } else {
+        playTickCue();
+      }
     }
 
     if (runner.remaining <= 0) {
@@ -3869,6 +3875,12 @@ function renderRunner(opts = {}) {
   if (!runnerClockTimer) startRunnerClock();
   const item = currentRunnerItem();
   const exercise = item.exercise;
+  // v1.54（问题190）：休息阶段显示「接下来要做」的动作名与要领，而不是刚做完的上一个动作。
+  // 组间休息时 pendingAdvance 指向同一动作的下一组（名称相同，无影响）；
+  // 动作间休息时指向 index+1 的下一动作，标题与要领随之切换。左右切换休息仍指向当前动作。
+  const displayExercise = (runner.phase === 'rest' && runner.pendingAdvance)
+    ? (runner.items[runner.pendingAdvance.index]?.exercise || exercise)
+    : exercise;
   const totalSets = runner.items.reduce((sum, i) => sum + i.sets, 0);
   const completedSets = runner.items.slice(0, runner.index).reduce((sum, i) => sum + i.sets, 0) + runner.setIndex - 1;
   $('runnerProgressBar').style.width = `${Math.min(100, (completedSets / Math.max(1, totalSets)) * 100)}%`;
@@ -3979,8 +3991,8 @@ function renderRunner(opts = {}) {
 
   $('runnerBody').innerHTML = `
     <div class="runner-kicker">动作 ${runner.index + 1} / ${runner.items.length} · ${isPureVideo ? `纯视频跟练 · 第 ${runner.setIndex} / ${item.sets} 组` : `第 ${runner.setIndex} / ${item.sets} 组`}</div>
-    <h2>${sideBadge}${escapeHtml(exercise.name)}</h2>
-    ${(exercise.notes || exercise.cue) ? `<p class="runner-cue">💡 ${escapeHtml(exercise.notes || exercise.cue)}</p>` : ''}
+    <h2>${sideBadge}${escapeHtml(displayExercise.name)}</h2>
+    ${(displayExercise.notes || displayExercise.cue) ? `<p class="runner-cue">💡 ${escapeHtml(displayExercise.notes || displayExercise.cue)}</p>` : ''}
     ${videoHtml}
     ${bannerHtml}
     ${centerHtml}
@@ -4016,7 +4028,8 @@ function renderRunner(opts = {}) {
   if (cueBtn) {
     cueBtn.title = '音量设置';
     cueBtn.setAttribute('aria-label', '音量设置');
-    cueBtn.onclick = () => openVolumeDialog(() => speak(exercise.cue || exercise.notes || exercise.name, true, 'key'));
+    // v1.54（问题190）：休息阶段重播要领也用下一动作，与画面显示一致
+    cueBtn.onclick = () => openVolumeDialog(() => speak(displayExercise.cue || displayExercise.notes || displayExercise.name, true, 'key'));
   }
 
   if (runner.phase === 'prepare') {
