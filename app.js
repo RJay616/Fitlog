@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.56';
+const APP_VERSION = '1.57';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -170,6 +170,10 @@ let wakeLockSentinel = null;
 let videoEnterFromGesture = false;
 // v1.55（问题192）：本次训练是否已弹过「全屏有声」快捷提示
 let videoFsTipShown = false;
+// v1.57（问题197后续）：用户手动开启的「全程有声」开关。
+// 与 videoEnterFromGesture 的区别：后者是一次性手势令牌，用后即清；
+// 本开关一旦点开就保持到本节课程结束，所有纯视频动作都走「有声 + 全屏」路径。
+let allSessionSoundEnabled = false;
 
 // 音频与语音状态
 let audioCtx = null;
@@ -1467,7 +1471,18 @@ function handoffPrepareVideoToRun(videoEl, { fromGesture = false, onEnded = null
         videoEl.removeAttribute('muted');
         videoEl.volume = voiceSettings.videoVolume ?? 1;
       } catch (_) {}
-      if (videoEl.paused) videoEl.play().catch(() => {});
+      if (videoEl.paused) {
+        const p = videoEl.play();
+        if (p && typeof p.catch === 'function') {
+          p.catch(() => {
+            // v1.57：iOS 在非真实手势的倒计时回调里开声常被拒。
+            // 关键：先静音重试把画面救回来，绝不让视频卡死；全屏失败也不影响播放。
+            try { videoEl.muted = true; videoEl.setAttribute('muted', ''); } catch (_) {}
+            setTimeout(() => { if (videoEl.isConnected && videoEl.paused) videoEl.play().catch(() => {}); }, 300);
+            setTimeout(() => { if (videoEl.isConnected && videoEl.paused) videoEl.play().catch(() => {}); }, 900);
+          });
+        }
+      }
       enterVideoFullscreen(videoEl);
     } else {
       // v1.53（问题183）：自然倒计时结束——安卓与 iOS 分流。
@@ -3403,6 +3418,9 @@ async function startPlan(id) {
 async function launchRunner(planId, planName, items) {
   closeVideoFullscreenTip(); // v1.55（问题192）：每次训练重置全屏提示
   videoFsTipShown = false;
+  // v1.57：全程有声开关每次「开始运动」都复位；续练 resumeRunner 不碰它，保持课程内一致
+  allSessionSoundEnabled = false;
+  videoEnterFromGesture = false;
   const firstEx = items[0].exercise;
   const firstPure = Boolean(firstEx.pureVideo);
   const prepSec = clampInt(firstEx.prepSeconds, 0, 30, firstPure ? 10 : 5);
@@ -3498,10 +3516,12 @@ function setupRunnerPhase(isFirstStart = false, opts = {}) {
     if (videoEl) {
       // v1.47（问题174-2）：只认显式手势标记，绝不用 navigator.userActivation——
       // 倒计时回调里它会误报 true，导致尝试「取消静音+全屏」被 Safari 直接暂停。
-      // 只有点「立即开始」这类真实点击才会置 videoEnterFromGesture=true（开声+全屏）；
-      // 自然倒计时结束这条路径保持静音自动播放，确保能播起来。
-      const fromGesture = videoEnterFromGesture === true;
-      videoEnterFromGesture = false;
+      // v1.57：除一次性手势令牌外，还认用户点开的「全程有声」开关（保持到课程结束）。
+      // 只有点「立即开始」这类真实点击才会置 videoEnterFromGesture=true（用后即清）；
+      // 全程有声开关则由用户在训练中主动点开，本节课程内所有纯视频都走有声+全屏。
+      // 自然倒计时结束且两者皆无时保持静音自动播放，确保能播起来。
+      const fromGesture = videoEnterFromGesture === true || allSessionSoundEnabled === true;
+      videoEnterFromGesture = false; // 只清一次性令牌，不动全程有声开关
       // v1.50：从准备阶段过来时复用正在播放的 video（root fix：不重建 = 不会中断自动播放）
       const handedOff = reusableVideo && handoffPrepareVideoToRun(videoEl, {
         fromGesture,
@@ -4090,9 +4110,9 @@ function renderRunner(opts = {}) {
     ${workControlsHtml}
     ${workBottomHtml}
     ${runner.phase === 'prepare'
-      ? `<div class="runner-controls"><button class="alt" id="skipPrepareBtn">立即开始</button></div>`
+      ? `<div class="runner-controls"><button class="alt ${allSessionSoundEnabled ? 'sound-on' : ''}" id="allSessionSoundBtn">${allSessionSoundEnabled ? '🔊 全程有声已开' : '🔈 开启全程有声'}</button><button class="alt" id="skipPrepareBtn">立即开始</button></div>`
       : runner.phase === 'video'
-        ? `<div class="runner-controls"><button class="alt" id="replayVideoBtn">重播视频</button><button class="alt" id="fullscreenVideoBtn">⛶ 全屏</button><button class="main" id="nextVideoBtn">下一个动作</button></div>`
+        ? `<div class="runner-controls"><button class="alt ${allSessionSoundEnabled ? 'sound-on' : ''}" id="allSessionSoundBtn">${allSessionSoundEnabled ? '🔊 全程有声已开' : '🔈 开启全程有声'}</button><button class="alt" id="replayVideoBtn">重播视频</button><button class="alt" id="fullscreenVideoBtn">⛶ 全屏</button><button class="main" id="nextVideoBtn">下一个动作</button></div>`
         : runner.phase === 'rest'
           ? `<div class="runner-controls"><button class="alt" id="previewRemainingBtn">剩余动作</button><button class="alt" id="skipRestBtn">跳过休息</button><button class="main" id="pauseRestBtn">暂停计时</button></div>`
           : runner.phase === 'done'
@@ -4116,6 +4136,30 @@ function renderRunner(opts = {}) {
     // v1.54（问题190）：休息阶段重播要领也用下一动作，与画面显示一致
     cueBtn.onclick = () => openVolumeDialog(() => speak(displayExercise.cue || displayExercise.notes || displayExercise.name, true, 'key'));
   }
+
+  // v1.57（问题197后续）：全程有声开关。真实点击手势里解锁当前视频的音频，
+  // 并让本节课程内后续所有纯视频动作都走有声+全屏，不再逐个弹静音提示。
+  const soundBtn = $('allSessionSoundBtn');
+  if (soundBtn) soundBtn.onclick = () => {
+    allSessionSoundEnabled = !allSessionSoundEnabled;
+    const v = $('runnerVideo');
+    if (allSessionSoundEnabled && v) {
+      // 借这次真实手势立即给当前视频开声 + 全屏（iOS 只认手势里的授权）
+      try {
+        v.muted = false;
+        v.removeAttribute('muted');
+        v.volume = voiceSettings.videoVolume ?? 1;
+      } catch (_) {}
+      if (v.paused) v.play().catch(() => {});
+      enterVideoFullscreen(v);
+      closeVideoFullscreenTip();
+      videoFsTipShown = true; // 已手动开声，不再弹静音提示
+    }
+    // 就地更新按钮，避免整块重渲染打断正在播放的视频
+    soundBtn.textContent = allSessionSoundEnabled ? '🔊 全程有声已开' : '🔈 开启全程有声';
+    soundBtn.classList.toggle('sound-on', allSessionSoundEnabled);
+    showToast(allSessionSoundEnabled ? '已开启全程有声：本节课程视频将自动开声并全屏' : '已关闭全程有声');
+  };
 
   if (runner.phase === 'prepare') {
     $('skipPrepareBtn').onclick = () => {
