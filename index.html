@@ -15,7 +15,7 @@
     <div class="brand"><div class="brand-mark">F</div><div><strong>FitLog</strong><small>我的私人运动教练</small></div></div>
     <div class="topbar-actions">
       <button id="helpBtn" class="help-btn" type="button" title="使用说明" aria-label="使用说明">?</button>
-      <span class="version-badge" id="appVersion">v1.51</span>
+      <span class="version-badge" id="appVersion">v1.52</span>
       <button id="installBtn" class="install-btn hidden" type="button">安装</button>
     </div>
   </header>
@@ -185,7 +185,7 @@
       </div>
       <div class="info-card">
         <b>版本信息</b>
-        <p>FitLog <span id="appVersionData">v1.51</span> · PWA · IndexedDB 本地存储</p>
+        <p>FitLog <span id="appVersionData">v1.52</span> · PWA · IndexedDB 本地存储</p>
         <p id="storageStatus">正在检查本地数据库……</p>
       </div>
     </section>
@@ -583,10 +583,12 @@
     <div class="form-row">
       <label>文字安排（选填）<input id="weeklyCellText" type="text" maxlength="40" placeholder="如：跑步 5km、休息、拉伸"></label>
     </div>
-    <div class="form-row">
-      <label>关联课程（选填）<select id="weeklyCellPlan"><option value="">不关联课程</option></select></label>
+    <div class="form-row weekly-plan-add-row">
+      <label>关联课程（可添加多个）<select id="weeklyCellPlan"><option value="">选择课程</option></select></label>
+      <button type="button" class="small-btn" id="weeklyCellAddPlanBtn">＋ 添加</button>
     </div>
-    <p class="hint">文字和课程可以都填；表格里点课程名可查看动作详情。</p>
+    <div id="weeklyCellPlanList" class="weekly-plan-list"></div>
+    <p class="hint">同一时段可以放多个课程：选好后点「＋ 添加」，可逐个移除。文字和课程也可以都填；表格里点课程名可查看动作详情。</p>
     <div class="dialog-actions">
       <button type="button" class="small-btn danger-text" id="weeklyCellClearBtn">清除本格</button>
       <button type="button" class="primary-btn" id="weeklyCellSaveBtn">保存</button>

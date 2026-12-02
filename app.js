@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.51';
+const APP_VERSION = '1.52';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -163,17 +163,11 @@ let savingExercise = false;
 let draftExerciseVideoBlob = null;
 let draftVideoObjectUrl = null;
 let runnerVideoObjectUrl = null;
-// v1.51：当前 runnerVideo 元素已加载的动作 id（用于全程复用同一元素时判断是否需要换源）
-let runnerVideoExerciseId = null;
 let detailVideoObjectUrl = null;
 let wakeLockSentinel = null;
 // v1.46：标记本次进入视频阶段是否来自用户手势（点「立即开始」/点视频），
 // 自然倒计时结束时为 false，iOS 上保持静音播放，避免被 Safari 自动暂停
 let videoEnterFromGesture = false;
-// v1.51：本次训练用户是否已在真实手势里给视频开过声。
-// iOS 的声音授权绑定在 video 元素上；一旦用户点过「开声」，后续全程复用同一元素并保持有声。
-// 值仅在一次训练会话内有效，开始新训练时重置。
-let videoSoundUnlocked = false;
 
 // 音频与语音状态
 let audioCtx = null;
@@ -394,17 +388,27 @@ async function switchWeeklyWeek(weekStart, createIfMissing = false) {
 
 const weeklyCellKey = (day, slot) => `${day}-${slot}`;
 
+// v1.52（问题181）：一个格子可以挂多个课程；planId 保留为第一个，兼容旧数据与导入导出
+function weeklyCellPlanIds(cell) {
+  if (!cell) return [];
+  return [...new Set([
+    ...(Array.isArray(cell.planIds) ? cell.planIds : []),
+    ...(cell.planId ? [cell.planId] : [])
+  ])].filter(Boolean);
+}
+
 // 汇总某天所有关联课程覆盖的部位（按动作 muscle 去重）
 function weeklyDayMuscles(day, cellMap, planMap, exerciseMap) {
   const parts = new Set();
   for (const slot of WEEK_SLOTS) {
     const cell = cellMap[weeklyCellKey(day, slot.key)];
-    if (!cell?.planId) continue;
-    const plan = planMap.get(cell.planId);
-    if (!plan) continue;
-    for (const item of plan.items || []) {
-      const muscle = exerciseMap.get(item.exerciseId)?.muscle;
-      if (muscle) parts.add(muscle);
+    for (const planId of weeklyCellPlanIds(cell)) {
+      const plan = planMap.get(planId);
+      if (!plan) continue;
+      for (const item of plan.items || []) {
+        const muscle = exerciseMap.get(item.exerciseId)?.muscle;
+        if (muscle) parts.add(muscle);
+      }
     }
   }
   return [...parts];
@@ -431,9 +435,11 @@ function weeklyTextMatchRule(text) {
   return rule ? rule.test : null;
 }
 
-// 课表格子完成状态（v1.40）：done=已完成（绿勾）/ missed=已过时间未完成（红叉）/ pending=未到时间
-// 关联课程的格子按「同日 + 同 planId」匹配已保存的训练；纯文字格子命中关键词则按打卡类型精确匹配，否则按当天是否有运动记录判断
-// 截止：上午 12:00，下午与晚上共用 23:59:59
+// 课表格子完成状态：done=已完成（绿勾）/ missed=已过时间未完成（红叉）/ pending=未到时间
+// v1.52（问题179 + 181）：
+//  - 不再区分上午/下午/晚上，只要同一天做了对应训练就打勾；
+//  - 未完成的红叉统一到当天 23:59:59 之后才出现（以前上午格中午就打叉）；
+//  - 一个格子可关联多个课程（planIds），任一课程当天完成即算完成。
 function weeklyCellDoneState(cell, dateStr, slotKey, sessions) {
   if (!cell || (!cell.planId && !cell.text)) return null;
   let daySessions;
@@ -444,16 +450,16 @@ function weeklyCellDoneState(cell, dateStr, slotKey, sessions) {
     });
   } catch (_) { daySessions = []; }
   let done;
-  if (cell.planId) done = daySessions.some(s => s.planId === cell.planId);
-  else {
+  const planIds = weeklyCellPlanIds(cell);
+  if (planIds.length) {
+    done = daySessions.some(s => planIds.includes(s.planId));
+  } else {
     const textRule = weeklyTextMatchRule(cell.text);
     done = textRule ? daySessions.some(textRule) : daySessions.length > 0;
   }
   if (done) return 'done';
-  const slotEndHour = { morning: 12, afternoon: 24, evening: 24 }[slotKey] ?? 24;
-  const deadline = slotEndHour >= 24
-    ? new Date(`${dateStr}T23:59:59`).getTime()
-    : new Date(`${dateStr}T${String(slotEndHour).padStart(2, '0')}:00:00`).getTime();
+  // v1.52：不再按上午 12 点截止，全天统一当天结束后才判定未完成
+  const deadline = new Date(`${dateStr}T23:59:59`).getTime();
   return Date.now() > deadline ? 'missed' : 'pending';
 }
 
@@ -663,13 +669,15 @@ async function buildWeeklyCsvState(weekStart = null) {
     for (const day of WEEK_DAYS) {
       for (const slot of WEEK_SLOTS) {
         const cell = cells[weeklyCellKey(day, slot.key)];
-        if (!cell || (!cell.text && !cell.planId)) continue;
+        if (!cell || (!cell.text && !weeklyCellPlanIds(cell).length)) continue;
         const state = weeklyCellDoneState(cell, dateByDay[day], slot.key, sessions);
-        rows.push([
-          ws, day, slot.label, cell.text || '',
-          cell.planId ? (planMap.get(cell.planId)?.name || '') : '',
+        // v1.52（问题181）：多个课程各导出一行（表头保持原样，模板不变）
+        const ids = weeklyCellPlanIds(cell);
+        (ids.length ? ids : ['']).forEach((pid, idx) => rows.push([
+          ws, day, slot.label, idx === 0 ? (cell.text || '') : '',
+          pid ? (planMap.get(pid)?.name || '') : '',
           weeklyDoneLabel(state)
-        ]);
+        ]));
       }
     }
   }
@@ -1312,20 +1320,19 @@ function enterVideoFullscreen(videoEl) {
 function bindPureVideoAutoplay(videoEl, { loop = false, unmuteOnStart = false, fullscreenOnStart = false, forceMuted = false, onEnded = null, onAutoplayTip = null } = {}) {
   if (!videoEl) return;
   const ios = isIOSDevice();
-  // v1.51：用户此前已在真实手势里开过声（videoSoundUnlocked），且复用的是同一个已授权元素，
-  // 则不再强制静音——iOS 对已授权元素允许后续有声播放，这是「点一次全程有声」的关键。
-  const soundUnlocked = videoSoundUnlocked === true;
   // 防止 iOS 自动弹原生全屏而中断播放；三处属性都设，兼容老 WebView
   videoEl.playsInline = true;
   videoEl.setAttribute('playsinline', '');
   videoEl.setAttribute('webkit-playsinline', '');
+  // v1.52（问题182）：纯视频跟练不需要原生控件，隐藏 iOS 非全屏时点不动的播放三角形
+  videoEl.controls = false;
+  videoEl.removeAttribute('controls');
   videoEl.loop = Boolean(loop);
   try { videoEl.volume = voiceSettings.videoVolume ?? 1; } catch (_) {}
 
   // iOS 上非手势自动播放必须静音；用户手势进入时才按选项开声。
   // forceMuted：准备阶段预览专用，安卓也保持静音，避免和要领语音抢声音。
-  // v1.51：已开声则覆盖 forceMuted 与 iOS 静音限制，保持有声。
-  videoEl.muted = !soundUnlocked && (forceMuted || (ios ? !unmuteOnStart : false));
+  videoEl.muted = forceMuted || (ios ? !unmuteOnStart : false);
   if (videoEl.muted) videoEl.setAttribute('muted', '');
   else videoEl.removeAttribute('muted');
 
@@ -1336,7 +1343,7 @@ function bindPureVideoAutoplay(videoEl, { loop = false, unmuteOnStart = false, f
     if (startedHandled) return;
     startedHandled = true;
     try { videoEl.volume = voiceSettings.videoVolume ?? 1; } catch (_) {}
-    if (unmuteOnStart || soundUnlocked) {
+    if (unmuteOnStart) {
       try { videoEl.muted = false; videoEl.removeAttribute('muted'); } catch (_) {}
     }
     if (fullscreenOnStart) enterVideoFullscreen(videoEl);
@@ -1395,8 +1402,6 @@ function bindPureVideoAutoplay(videoEl, { loop = false, unmuteOnStart = false, f
 
   // 用户主动点视频：开声音并全屏（iOS 上这是开声的唯一可靠方式）
   videoEl.onclick = () => {
-    // v1.51：这是真实手势，标记为「已开声」，本次训练后续视频全程有声
-    videoSoundUnlocked = true;
     try {
       videoEl.muted = false;
       videoEl.removeAttribute('muted');
@@ -1418,8 +1423,6 @@ function handoffPrepareVideoToRun(videoEl, { fromGesture = false, onEnded = null
     try { videoEl.currentTime = 0; } catch (_) {}
     videoEl.onended = typeof onEnded === 'function' ? onEnded : null;
     videoEl.onclick = () => {
-      // v1.51：真实点击视频 = 开声授权，本次训练后续视频全程有声
-      videoSoundUnlocked = true;
       try {
         videoEl.muted = false;
         videoEl.removeAttribute('muted');
@@ -1428,11 +1431,8 @@ function handoffPrepareVideoToRun(videoEl, { fromGesture = false, onEnded = null
       } catch (_) {}
       enterVideoFullscreen(videoEl);
     };
-    // v1.51：用户是否已在本训练里开过声（复用的是同一个已授权元素）
-    const soundUnlocked = videoSoundUnlocked === true;
     if (fromGesture) {
-      // 真实点击「立即开始/开声全屏开始」：同步手势栈里开声 + 全屏，并记住授权
-      videoSoundUnlocked = true;
+      // 真实点击「立即开始」：同步手势栈里开声 + 全屏
       try {
         videoEl.muted = false;
         videoEl.removeAttribute('muted');
@@ -1440,27 +1440,8 @@ function handoffPrepareVideoToRun(videoEl, { fromGesture = false, onEnded = null
       } catch (_) {}
       if (videoEl.paused) videoEl.play().catch(() => {});
       enterVideoFullscreen(videoEl);
-    } else if (soundUnlocked) {
-      // v1.51：已授权过的同一元素，自然倒计时结束也保持有声（全程不用再点）
-      try {
-        videoEl.muted = false;
-        videoEl.removeAttribute('muted');
-        videoEl.volume = voiceSettings.videoVolume ?? 1;
-      } catch (_) {}
-      if (videoEl.paused) {
-        const p = videoEl.play();
-        if (p && typeof p.catch === 'function') {
-          p.catch(() => {
-            // 极少数设备仍拒绝有声：降级静音，保证画面不中断
-            try { videoEl.muted = true; videoEl.setAttribute('muted', ''); } catch (_) {}
-            setTimeout(() => { if (videoEl.isConnected && videoEl.paused) videoEl.play().catch(() => {}); }, 300);
-          });
-        }
-      }
-      // 已全屏的元素换源后通常保持全屏；若未全屏则尝试（无手势时可能被拒，不影响播放）
-      try { if (!isVideoFullscreen(videoEl)) enterVideoFullscreen(videoEl); } catch (_) {}
     } else {
-      // 未开过声：保持静音自动播放（iOS 唯一可靠路径，等同 v1.50）
+      // 自然倒计时结束：保持静音自动播放（iOS 唯一可靠路径）
       try {
         videoEl.muted = true;
         videoEl.setAttribute('muted', '');
@@ -1761,6 +1742,103 @@ async function seedDefaultWarmupPlans() {
       builtIn: true, createdAt: nowIso(), updatedAt: nowIso()
     });
     existingNames.add(plan.name);
+    added.push(plan.name);
+  }
+  await put('meta', { key: META_KEY, value: { at: nowIso(), added } });
+}
+
+// v1.52（问题178）：新增 10 个静态拉伸动作 + 3 门约 6–7 分钟的拉伸课程。
+// 只播种，不覆盖用户已有同名动作/课程；一次性 meta 标记保证只加一次。
+const STRETCH_ACTION_PACK_V152 = [
+  { name:'颈部侧拉伸', muscle:'其他', type:'time', leftRight:true, target:20, notes:'坐直或站直，头缓慢向一侧倾，同侧手轻放头侧辅助，肩保持下沉。', cue:'慢点侧倾，别猛拉', tempoPhases:[beat('倾',5,'e'),beat('停',10,'h'),beat('回',5,'i')] },
+  { name:'肩颈环绕', muscle:'肩', type:'reps', target:8, notes:'双肩向后画圈，幅度由小到大，颈部放松不跟随甩动。', cue:'肩往后绕，别耸肩', tempoPhases:[beat('绕',3,'e'),beat('停',1,'h'),beat('收',2,'i')] },
+  { name:'肩胸门框拉伸', muscle:'胸', type:'time', leftRight:true, target:20, notes:'前臂贴门框，肘略高于肩，身体缓慢前转，胸前有拉伸感即可。', cue:'肩下沉，慢慢前转', tempoPhases:[beat('转',5,'e'),beat('停',10,'h'),beat('回',5,'i')] },
+  { name:'髋屈肌静态拉伸', muscle:'腿部', type:'time', leftRight:true, target:25, notes:'弓步跪姿，收臀把髋向前推，后侧大腿根部有拉伸感，腰别塌。', cue:'收臀前推，别塌腰', tempoPhases:[beat('推',5,'e'),beat('停',15,'h'),beat('回',5,'i')] },
+  { name:'大腿后侧拉伸', muscle:'腿部', type:'time', leftRight:true, target:25, notes:'坐姿一腿伸直，脚尖回勾，从髋部缓慢前倾，背尽量直。', cue:'从髋部前倾，别弓背', tempoPhases:[beat('倾',5,'e'),beat('停',15,'h'),beat('回',5,'i')] },
+  { name:'股四头肌拉伸', muscle:'腿部', type:'time', leftRight:true, target:20, notes:'侧卧或站姿抓脚踝，把脚跟轻拉向臀部，膝盖并拢，骨盆别前翻。', cue:'脚跟向臀，骨盆别翻', tempoPhases:[beat('拉',5,'e'),beat('停',10,'h'),beat('放',5,'i')] },
+  { name:'小腿拉伸', muscle:'腿部', type:'time', leftRight:true, target:20, notes:'面对墙一腿前一腿后，后腿脚跟踩实地面，缓慢前压。', cue:'脚跟踩实，别弹', tempoPhases:[beat('压',5,'e'),beat('停',10,'h'),beat('放',5,'i')] },
+  { name:'坐姿体前屈', muscle:'其他', type:'time', target:30, notes:'坐姿双腿前伸，从髋部缓慢前倾，够不到脚尖也没关系，膝盖微屈。', cue:'背别硬弓，慢慢来', tempoPhases:[beat('倾',6,'e'),beat('停',18,'h'),beat('回',6,'i')] },
+  { name:'仰卧脊柱扭转', muscle:'其他', type:'time', leftRight:true, target:20, notes:'仰卧屈膝，双膝并拢缓慢倒向一侧，肩背贴地，头转向反侧。', cue:'慢倒，肩别抬', tempoPhases:[beat('转',5,'e'),beat('停',10,'h'),beat('回',5,'i')] },
+  { name:'腹式呼吸放松', muscle:'核心', type:'time', target:30, notes:'仰卧或坐姿，一手放腹一手放胸，鼻吸腹起、口呼腹落，节奏放慢。', cue:'吸到腹部，慢慢呼', tempoPhases:[beat('吸',8,'i'),beat('停',4,'h'),beat('呼',10,'e'),beat('停',8,'h')] }
+];
+
+const STRETCH_PLANS_V152 = [
+  { name: '全身拉伸放松', items: [
+    { name:'猫牛式', sets:1, target:6, restSeconds:8 },
+    { name:'肩颈环绕', sets:1, target:8, restSeconds:8 },
+    { name:'肩胸门框拉伸', sets:1, target:20, restSeconds:8 },
+    { name:'90/90 髋部旋转', sets:1, target:6, restSeconds:8 },
+    { name:'大腿后侧拉伸', sets:1, target:25, restSeconds:8 },
+    { name:'婴儿式', sets:1, target:20, restSeconds:8 },
+    { name:'腹式呼吸放松', sets:1, target:30, restSeconds:0 }
+  ] },
+  { name: '肩颈胸背拉伸', items: [
+    { name:'颈部侧拉伸', sets:1, target:20, restSeconds:8 },
+    { name:'肩颈环绕', sets:1, target:8, restSeconds:8 },
+    { name:'肩胸门框拉伸', sets:1, target:20, restSeconds:8 },
+    { name:'猫牛式', sets:1, target:6, restSeconds:8 },
+    { name:'俯卧 Y-T-W', sets:1, target:8, restSeconds:8 },
+    { name:'婴儿式', sets:1, target:20, restSeconds:8 },
+    { name:'腹式呼吸放松', sets:1, target:30, restSeconds:0 }
+  ] },
+  { name: '髋腿拉伸', items: [
+    { name:'90/90 髋部旋转', sets:1, target:8, restSeconds:8 },
+    { name:'髋屈肌静态拉伸', sets:1, target:25, restSeconds:8 },
+    { name:'大腿后侧拉伸', sets:1, target:25, restSeconds:8 },
+    { name:'股四头肌拉伸', sets:1, target:20, restSeconds:8 },
+    { name:'小腿拉伸', sets:1, target:20, restSeconds:8 },
+    { name:'坐姿体前屈', sets:1, target:30, restSeconds:0 }
+  ] }
+];
+
+function makeStretchRecord(s) {
+  return {
+    id: makeId(),
+    name: s.name,
+    muscle: s.muscle,
+    type: s.type,
+    leftRight: Boolean(s.leftRight),
+    notes: s.notes,
+    cue: s.cue,
+    prepSeconds: 5,
+    defaultTarget: { sets: 1, target: s.target, weight: 0, restSeconds: 8 },
+    tempoPhases: s.tempoPhases,
+    videoUrl: '',
+    videoBlob: null,
+    pureVideo: false,
+    createdAt: nowIso(),
+    builtIn: true
+  };
+}
+
+async function seedStretchPlansV152() {
+  const META_KEY = 'stretch-plans-v152';
+  const metaList = await getAll('meta');
+  if (metaList.find(m => m.key === META_KEY)) return;
+
+  const exercises = await getAll('exercises');
+  const byName = new Map(exercises.map(e => [e.name, e.id]));
+  for (const s of STRETCH_ACTION_PACK_V152) {
+    if (byName.has(s.name)) continue;
+    const rec = makeStretchRecord(s);
+    await put('exercises', rec);
+    byName.set(s.name, rec.id);
+  }
+
+  const plans = await getAll('plans');
+  const planNames = new Set(plans.map(p => p.name));
+  const added = [];
+  for (const plan of STRETCH_PLANS_V152) {
+    if (planNames.has(plan.name)) continue;
+    const items = plan.items.map(i => ({
+      exerciseId: byName.get(i.name),
+      sets: i.sets, target: i.target, restSeconds: i.restSeconds
+    })).filter(i => i.exerciseId);
+    await put('plans', {
+      id: makeId(), name: plan.name, items,
+      builtIn: true, createdAt: nowIso(), updatedAt: nowIso()
+    });
+    planNames.add(plan.name);
     added.push(plan.name);
   }
   await put('meta', { key: META_KEY, value: { at: nowIso(), added } });
@@ -2553,7 +2631,9 @@ function buildSvgChart(points) {
 }
 
 // 课程管理（含自定义动作加入课程 & 排序）
-// 按课程配置估算计划用时：起势 + 动作时间/节拍次数 + 组间休息
+// v1.52（问题180）：按真实训练流程估算，每一段时间都要算进去：
+// 每组前的起势准备（含休息后再次准备）、动作本身、组间休息、
+// 左右侧每组中间的 20 秒切换休息；动作之间的额外休息在 estimatePlanMinutes 里累加。
 function estimatePlanItemSeconds(item, exercise) {
   if (!exercise) return 0;
   const sets = clampInt(item.sets, 1, 20, 3);
@@ -2564,7 +2644,8 @@ function estimatePlanItemSeconds(item, exercise) {
   if (exercise.pureVideo && exercise.videoStats?.durationSeconds) {
     workSeconds = sets * clampInt(exercise.videoStats.durationSeconds, 1, 7200, 300);
   } else if (exercise.type === 'time') {
-    workSeconds = sets * target;
+    // 左右侧计时动作两侧都要做（如两侧各拉伸 25 秒）
+    workSeconds = sets * target * (isSplitSide(exercise) ? 2 : 1);
   } else {
     const phases = Array.isArray(exercise.tempoPhases) ? exercise.tempoPhases : [];
     const perRep = phases.length
@@ -2573,11 +2654,26 @@ function estimatePlanItemSeconds(item, exercise) {
     const repsPerSet = target * (exercise.leftRight ? 2 : 1);
     workSeconds = sets * repsPerSet * perRep;
   }
-  return prep + workSeconds + Math.max(0, sets - 1) * rest;
+  // 左右侧动作：左侧做完还有固定 20 秒切换休息（SIDE_SWITCH_SECONDS）
+  const sideSwitchSeconds = isSplitSide(exercise) ? sets * 20 : 0;
+  // 准备倒计时每组都会出现：首组 + 每次组间休息结束后的下一组
+  return sets * prep + workSeconds + Math.max(0, sets - 1) * rest + sideSwitchSeconds;
 }
 
 function estimatePlanMinutes(items, exerciseMap) {
-  const seconds = (items || []).reduce((sum, item) => sum + estimatePlanItemSeconds(item, exerciseMap.get(item.exerciseId)), 0);
+  const list = items || [];
+  let seconds = 0;
+  list.forEach((item, idx) => {
+    seconds += estimatePlanItemSeconds(item, exerciseMap.get(item.exerciseId));
+    const next = list[idx + 1];
+    if (!next) return;
+    const curEx = exerciseMap.get(item.exerciseId);
+    const nextEx = exerciseMap.get(next.exerciseId);
+    // 动作之间：非纯视频且当前动作设了休息时间时，切换前还会再休息一次
+    if (curEx && nextEx && !curEx.pureVideo && !nextEx.pureVideo && clampInt(item.restSeconds, 0, 600, 45) > 0) {
+      seconds += clampInt(item.restSeconds, 0, 600, 45);
+    }
+  });
   return seconds > 0 ? Math.max(1, Math.round(seconds / 60)) : 0;
 }
 
@@ -2594,7 +2690,7 @@ function buildPlanDetailHtml(items, exerciseMap) {
       }).join('')
     : '<div class="empty-state">这个课程还没有添加动作。</div>';
   return `
-    <div class="detail-line"><b>预计计划用时：</b>约 ${minutes} 分钟（含起势准备与组间休息，按当前节拍估算）</div>
+    <div class="detail-line"><b>预计计划用时：</b>约 ${minutes} 分钟（含每组起势准备、动作时间、组间休息、左右侧切换与动作间休息，按当前节拍估算）</div>
     <div class="detail-line"><b>课程组成（共 ${items.length} 项）</b></div>
     ${rows}
   `;
@@ -2712,18 +2808,25 @@ async function renderWeeklyTable() {
     const tds = dates.map(d => {
       const cell = cellMap[weeklyCellKey(d.day, slot.key)];
       const text = cell?.text ? `<span class="weekly-cell-text">${escapeHtml(cell.text)}</span>` : '';
-      const plan = cell?.planId ? planMap.get(cell.planId) : null;
-      const planHtml = plan
-        ? `<button type="button" class="weekly-plan-link" data-weekly-view-plan="${escapeHtml(plan.id)}">${escapeHtml(plan.name)} ›</button>`
-        : (cell?.planId ? '<span class="weekly-cell-text muted">课程已删除</span>' : '');
+      // v1.52（问题181）：同一时段可显示多个课程链接
+      const planIds = weeklyCellPlanIds(cell);
+      const planHtml = planIds.map(pid => {
+        const plan = planMap.get(pid);
+        return plan
+          ? `<button type="button" class="weekly-plan-link" data-weekly-view-plan="${escapeHtml(plan.id)}">${escapeHtml(plan.name)} ›</button>`
+          : '<span class="weekly-cell-text muted">课程已删除</span>';
+      }).join('');
       const attr = `${d.day}|${slot.key}`;
       const state = weeklyCellDoneState(cell, dateByDay[d.day], slot.key, sessions);
       const mark = state === 'done'
         ? '<span class="weekly-done-mark" title="已完成">✓</span>'
         : state === 'missed'
           ? '<span class="weekly-missed-mark" title="已过时间未完成">✕</span>' : '';
-      const inner = (text || planHtml)
-        ? `${text}${planHtml}<button type="button" class="weekly-edit-cell" data-weekly-cell="${escapeHtml(attr)}" title="编辑">✎</button>`
+      // v1.52（问题181）：每个时段格都常驻一个「＋」，点它可直接加课程；空格保留「＋ 添加」提示
+      const hasContent = Boolean(text || planHtml);
+      const plusBtn = `<button type="button" class="weekly-add-cell" data-weekly-cell="${escapeHtml(attr)}" title="添加课程">＋</button>`;
+      const inner = hasContent
+        ? `${text}${planHtml}<button type="button" class="weekly-edit-cell" data-weekly-cell="${escapeHtml(attr)}" title="编辑">✎</button>${plusBtn}`
         : `<button type="button" class="weekly-empty-cell" data-weekly-cell="${escapeHtml(attr)}">＋ 添加</button>`;
       return `<td class="weekly-cell">${mark}${inner}</td>`;
     }).join('');
@@ -2799,6 +2902,27 @@ document.addEventListener('fullscreenchange', () => {
 });
 
 let weeklyEditingCell = null;
+let weeklyEditingPlanIds = [];
+let weeklyEditingPlanNames = new Map();
+
+// v1.52（问题181）：格子里的课程清单（可增删），只改编辑器内存状态，保存时才写回 IndexedDB
+function renderWeeklyCellPlanList() {
+  const box = $('weeklyCellPlanList');
+  if (!box) return;
+  box.innerHTML = weeklyEditingPlanIds.length
+    ? weeklyEditingPlanIds.map((id, idx) => {
+        const name = weeklyEditingPlanNames.get(id) || '课程已删除';
+        return `<div class="weekly-plan-item"><span>${escapeHtml(name)}</span><button type="button" class="small-btn danger-text" data-weekly-remove-plan="${idx}">移除</button></div>`;
+      }).join('')
+    : '<p class="muted">还没有添加课程（选好课程后点「＋ 添加」）</p>';
+  box.querySelectorAll('[data-weekly-remove-plan]').forEach(btn => {
+    btn.onclick = () => {
+      const idx = Number(btn.dataset.weeklyRemovePlan);
+      if (Number.isInteger(idx)) weeklyEditingPlanIds.splice(idx, 1);
+      renderWeeklyCellPlanList();
+    };
+  });
+}
 
 async function openWeeklyCellEditor(day, slot) {
   weeklyEditingCell = { day, slot };
@@ -2810,9 +2934,12 @@ async function openWeeklyCellEditor(day, slot) {
   $('weeklyCellText').value = cell.text || '';
   const select = $('weeklyCellPlan');
   const plans = (await getAll('plans')).sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
-  select.innerHTML = '<option value="">不关联课程</option>' + plans.map(p =>
+  select.innerHTML = '<option value="">选择课程</option>' + plans.map(p =>
     `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`).join('');
-  select.value = cell.planId && plans.some(p => p.id === cell.planId) ? cell.planId : '';
+  select.value = '';
+  weeklyEditingPlanNames = new Map(plans.map(p => [p.id, p.name]));
+  weeklyEditingPlanIds = weeklyCellPlanIds(cell);
+  renderWeeklyCellPlanList();
   openDialog('weeklyCellDialog');
 }
 
@@ -2822,9 +2949,10 @@ async function saveWeeklyCell() {
   const schedule = await getWeeklySchedule();
   const cells = { ...(schedule.weeks[weekStart]?.cells || {}) };
   const text = ($('weeklyCellText').value || '').trim();
-  const planId = $('weeklyCellPlan').value || '';
+  // v1.52（问题181）：保存同一时段的多个课程；planId 保留第一个以兼容旧逻辑与 CSV
+  const planIds = [...weeklyEditingPlanIds];
   const key = weeklyCellKey(weeklyEditingCell.day, weeklyEditingCell.slot);
-  if (text || planId) cells[key] = { text, planId };
+  if (text || planIds.length) cells[key] = { text, planId: planIds[0] || '', planIds };
   else delete cells[key];
   await saveWeekCells(weekStart, cells);
   closeDialog('weeklyCellDialog');
@@ -3209,9 +3337,6 @@ async function startPlan(id) {
 
 // 公共：用给定动作项启动训练执行器（课程训练与单动作训练共用）
 async function launchRunner(planId, planName, items) {
-  // v1.51：每次开始新训练重置「已开声」授权，避免上一次的声音状态带进来
-  videoSoundUnlocked = false;
-  videoEnterFromGesture = false;
   const firstEx = items[0].exercise;
   const firstPure = Boolean(firstEx.pureVideo);
   const prepSec = clampInt(firstEx.prepSeconds, 0, 30, firstPure ? 10 : 5);
@@ -3660,15 +3785,50 @@ function startCountdownLoop(mode) {
   }, 1000);
 }
 
+// v1.52（问题177）：休息界面「剩余动作预览」。
+// 纯展示浮层：只读取 runner 数据，不碰 timerHandle / runner.remaining，
+// 因此休息倒计时照常走；倒计时到点离开 rest 阶段时由 setupRunnerPhase 自动关闭。
+function openRemainingPreview() {
+  if (!runner) return;
+  closeRemainingPreview();
+  const start = runner.pendingAdvance || { index: runner.index, setIndex: runner.setIndex + 1 };
+  const rows = [];
+  let totalSets = 0;
+  (runner.items || []).forEach((it, idx) => {
+    if (idx < start.index) return;
+    const from = idx === start.index ? Math.max(1, Number(start.setIndex) || 1) : 1;
+    if (from > it.sets) return;
+    const count = it.sets - from + 1;
+    totalSets += count;
+    rows.push(`<div class="rp-row"><b>${escapeHtml(it.exercise?.name || '已删除动作')}</b><small>${count} 组${count < it.sets ? `（第 ${from}–${it.sets} 组）` : ''}</small></div>`);
+  });
+  const overlay = document.createElement('div');
+  overlay.id = 'runnerRemainingPreview';
+  overlay.className = 'runner-preview-overlay';
+  overlay.innerHTML = `
+    <div class="runner-preview-card">
+      <h3>本课程剩余动作</h3>
+      <p class="rp-summary">还剩 ${rows.length} 个动作 / ${totalSets} 组 · 休息照常倒计时，结束自动继续并关闭预览</p>
+      <div class="rp-list">${rows.join('') || '<p class="muted">已经没有剩余动作了。</p>'}</div>
+      <button type="button" class="primary-btn runner-preview-close" id="closeRemainingPreviewBtn">返回休息</button>
+    </div>`;
+  document.body.appendChild(overlay);
+  const closeBtn = $('closeRemainingPreviewBtn');
+  if (closeBtn) closeBtn.onclick = closeRemainingPreview;
+}
+
+function closeRemainingPreview() {
+  const el = $('runnerRemainingPreview');
+  if (el) el.remove();
+}
+
 function renderRunner(opts = {}) {
   if (!runner) return;
+  // v.52（问题177）：离开休息阶段时自动收起剩余动作预览（自然到点 / 跳过休息都会走这里）
+  if (runner.phase !== 'rest') closeRemainingPreview();
   // v1.50：preserveVideo=true 时保留当前正在播放的 video 元素（准备→正式视频交接用），
   // 绝不撤销 blob URL、不重建 DOM，避免 iOS 自动播放失败与视频中断。
-  // v1.51：一旦用户开过声（videoSoundUnlocked），纯视频动作全程复用同一个 video 元素——
-  // iOS 的有声播放授权绑定在元素上，换元素就失效；换动作时只换 src，不销毁元素。
-  const item0 = currentRunnerItem();
-  const isPureVideo0 = Boolean(item0?.exercise?.pureVideo);
-  const preserveVideo = opts.preserveVideo === true || (isPureVideo0 && videoSoundUnlocked);
+  const preserveVideo = opts.preserveVideo === true;
   const existingVideo = preserveVideo ? $('runnerVideo') : null;
   if (!runnerClockTimer) startRunnerClock();
   const item = currentRunnerItem();
@@ -3680,23 +3840,7 @@ function renderRunner(opts = {}) {
   const isPureVideo = Boolean(exercise.pureVideo);
   let videoHtml = '';
   if (existingVideo) {
-    // 复用已存在的 video 元素：仅在「换动作」时换 src，同一动作的各组之间完全不动
-    if (runnerVideoExerciseId !== exercise.id) {
-      let nextSrc = '';
-      if (exercise.videoBlob) {
-        if (runnerVideoObjectUrl) URL.revokeObjectURL(runnerVideoObjectUrl);
-        runnerVideoObjectUrl = URL.createObjectURL(exercise.videoBlob);
-        nextSrc = runnerVideoObjectUrl;
-      } else if (exercise.videoUrl) {
-        if (runnerVideoObjectUrl) { URL.revokeObjectURL(runnerVideoObjectUrl); runnerVideoObjectUrl = null; }
-        nextSrc = exercise.videoUrl;
-      }
-      runnerVideoExerciseId = exercise.id;
-      if (nextSrc) {
-        try { existingVideo.src = nextSrc; existingVideo.load(); } catch (_) {}
-      }
-    }
-    // 放占位符，innerHTML 之后原样插回（播放状态/缓冲/声音授权全部保留）
+    // 保留旧 video：放占位符，innerHTML 之后原样插回（播放状态/缓冲全部保留）
     videoHtml = '<div id="runnerVideoSlot"></div>';
   } else {
     if (runnerVideoObjectUrl) {
@@ -3710,13 +3854,13 @@ function renderRunner(opts = {}) {
     } else if (exercise.videoUrl) {
       videoSrc = exercise.videoUrl;
     }
-    runnerVideoExerciseId = exercise.id;
     // v1.45：纯视频在 prepare 与 video 阶段都先带 muted，保证 autoplay 在 iOS 能静音启动；
     // 进入 playing 后再由 setupRunnerPhase 取消静音，避免倒计时自然结束时自动播放被拒（问题161）。
     const pureVideoMuted = isPureVideo ? ' muted' : '';
     videoHtml = videoSrc
       ? isPureVideo
-        ? `<video id="runnerVideo" class="runner-video" src="${escapeHtml(videoSrc)}" autoplay${pureVideoMuted} playsinline webkit-playsinline controls></video>`
+        // v1.52（问题182）：纯视频不显示原生控件（iOS 非全屏时那个点不动的三角形就是它）
+        ? `<video id="runnerVideo" class="runner-video" src="${escapeHtml(videoSrc)}" autoplay${pureVideoMuted} playsinline webkit-playsinline></video>`
         : `<video id="runnerVideo" class="runner-video" src="${escapeHtml(videoSrc)}" autoplay loop muted playsinline webkit-playsinline controls></video>`
       : '';
   }
@@ -3815,13 +3959,11 @@ function renderRunner(opts = {}) {
     ${workControlsHtml}
     ${workBottomHtml}
     ${runner.phase === 'prepare'
-      ? isPureVideo
-        ? `<div class="runner-controls"><button class="main" id="skipPrepareBtn">🔊 开声全屏开始</button></div>`
-        : `<div class="runner-controls"><button class="alt" id="skipPrepareBtn">立即开始</button></div>`
+      ? `<div class="runner-controls"><button class="alt" id="skipPrepareBtn">立即开始</button></div>`
       : runner.phase === 'video'
         ? `<div class="runner-controls"><button class="alt" id="replayVideoBtn">重播视频</button><button class="alt" id="fullscreenVideoBtn">⛶ 全屏</button><button class="main" id="nextVideoBtn">下一个动作</button></div>`
         : runner.phase === 'rest'
-          ? `<div class="runner-controls"><button class="alt" id="skipRestBtn">跳过休息</button><button class="main" id="pauseRestBtn">暂停计时</button></div>`
+          ? `<div class="runner-controls"><button class="alt" id="previewRemainingBtn">剩余动作</button><button class="alt" id="skipRestBtn">跳过休息</button><button class="main" id="pauseRestBtn">暂停计时</button></div>`
           : runner.phase === 'done'
             ? `<div class="runner-controls"><button class="alt" id="finishSessionBtn">保存并结束</button><button class="main" id="finishAndMoodBtn">完成保存并记录状态</button></div>`
             : ''
@@ -3847,8 +3989,6 @@ function renderRunner(opts = {}) {
     $('skipPrepareBtn').onclick = () => {
       // v1.46：这是真实用户手势，进入视频时可以开声音并自动全屏
       videoEnterFromGesture = true;
-      // v1.51：点「开声全屏开始」即视为授权，本次训练后续视频全程有声
-      if (exercise.pureVideo) videoSoundUnlocked = true;
       runner.phase = exercise.pureVideo ? 'video' : 'work';
       // v1.50：同样复用准备阶段的 video，只在真实手势里开声 + 全屏
       setupRunnerPhase(false, { fromPrepareVideo: exercise.pureVideo === true });
@@ -3891,6 +4031,8 @@ function renderRunner(opts = {}) {
       if (video) enterVideoFullscreen(video);
     };
   } else if (runner.phase === 'rest') {
+    // v1.52（问题177）：只弹出只读预览，不改动任何计时状态
+    if ($('previewRemainingBtn')) $('previewRemainingBtn').onclick = openRemainingPreview;
     $('skipRestBtn').onclick = () => applyPendingAdvance();
     $('pauseRestBtn').onclick = () => {
       if (timerHandle) {
@@ -4140,14 +4282,12 @@ function stopRunnerTimer() {
 
 async function finishSession(openMood = false) {
   if (!runner) return;
+  closeRemainingPreview(); // v1.52（问题177）
   stopRunnerTimer();
   stopRunnerClock();
   clearRunnerSnapshot();
   hideResumeFloat();
   stopAllVideos();
-  // v1.51：训练结束重置视频复用状态，避免影响下一次训练
-  videoSoundUnlocked = false;
-  runnerVideoExerciseId = null;
   cancelSpeech();
   await releaseWakeLock();
   const ended = Date.now();
@@ -4787,6 +4927,17 @@ function bindEvents() {
   });
   $('weeklyCellSaveBtn').addEventListener('click', saveWeeklyCell);
   $('weeklyCellClearBtn').addEventListener('click', clearWeeklyCell);
+  // v1.52（问题181）：同一时段添加多个课程
+  const addWeeklyPlanBtn = $('weeklyCellAddPlanBtn');
+  if (addWeeklyPlanBtn) addWeeklyPlanBtn.addEventListener('click', () => {
+    const select = $('weeklyCellPlan');
+    const id = select?.value || '';
+    if (!id) { showToast('请先选择一个课程'); return; }
+    if (weeklyEditingPlanIds.includes(id)) { showToast('这个课程已经加过了'); return; }
+    weeklyEditingPlanIds.push(id);
+    if (select) select.value = '';
+    renderWeeklyCellPlanList();
+  });
 
   $('weeklyWeekSelect').addEventListener('change', async event => {
     await switchWeeklyWeek(event.target.value);
@@ -5266,6 +5417,7 @@ async function init() {
     await fixBuiltinActionTypesV146();
     await fixBuiltinTempoV147();
     await seedDefaultWarmupPlans();
+    await seedStretchPlansV152(); // v1.52（问题178）：3 门 6–7 分钟拉伸课程
     await populateCategorySelects();
     await renderHome();
 
