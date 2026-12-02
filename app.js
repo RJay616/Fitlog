@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.52';
+const APP_VERSION = '1.53';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -1441,16 +1441,21 @@ function handoffPrepareVideoToRun(videoEl, { fromGesture = false, onEnded = null
       if (videoEl.paused) videoEl.play().catch(() => {});
       enterVideoFullscreen(videoEl);
     } else {
-      // 自然倒计时结束：保持静音自动播放（iOS 唯一可靠路径）
+      // v1.53（问题183）：自然倒计时结束——安卓与 iOS 分流。
+      // iOS Safari 仍必须静音，否则被直接暂停；安卓 Chrome 在用户点过「开始运动」后
+      // 已具备播放许可，可以保持有声（此前无条件静音，导致安卓全屏后也没声音）。
+      const keepMuted = isIOSDevice();
       try {
-        videoEl.muted = true;
-        videoEl.setAttribute('muted', '');
+        videoEl.muted = keepMuted;
+        if (keepMuted) videoEl.setAttribute('muted', '');
+        else videoEl.removeAttribute('muted');
       } catch (_) {}
       if (videoEl.paused) {
         const p = videoEl.play();
         if (p && typeof p.catch === 'function') {
           p.catch(() => {
-            // 兜底：延迟再试，确保 blob 源加载完成后能起来
+            // 有声被拒（部分安卓 WebView）→ 降级静音保画面
+            try { videoEl.muted = true; videoEl.setAttribute('muted', ''); } catch (_) {}
             setTimeout(() => { if (videoEl.isConnected && videoEl.paused) videoEl.play().catch(() => {}); }, 300);
             setTimeout(() => { if (videoEl.isConnected && videoEl.paused) videoEl.play().catch(() => {}); }, 900);
           });
@@ -2070,13 +2075,40 @@ async function saveBodyStatsFromDialog() {
   if (currentPage === 'data') await updateStorageStatus();
 }
 
+// v1.53（问题186）：体重详情 CSV 预加载缓存。打开详情弹窗时同步生成，
+// 点击「导出 CSV 并分享」时零 await，保证安卓 navigator.share 在手势栈内执行。
+const bodyDetailCsvCache = { text: '', name: '', blob: null };
+
+const BODY_CSV_HEADER = ['记录日期', '身高cm', '体重kg', '来源'];
+
 async function openBodyDetailDialog() {
   const body = await getCurrentBody();
   const points = weightPointsFrom(body.list);
   $('bodyDetailChart').innerHTML = buildWeightSvg(points, true);
   const rows = body.list.slice(0, 60).map(r => `<div style="margin-top:5px"><b>${escapeHtml(dateLabel(r.recordedAt))}</b> · 身高 ${fmtBodyNum(r.height)}cm · 体重 ${fmtBodyNum(r.weight)}kg${r.source === 'run' ? '（跑步打卡同步）' : ''}</div>`).join('');
   $('bodyDetailList').innerHTML = `<b>历史记录（共 ${body.list.length} 条）</b><br>${rows || '暂无记录'}`;
+
+  // 预生成 CSV（含全部历史记录，不只前 60 条）
+  const csvRows = [BODY_CSV_HEADER];
+  body.list.forEach(r => csvRows.push([
+    dateLabel(r.recordedAt),
+    r.height ?? '',
+    r.weight ?? '',
+    r.source === 'run' ? '跑步打卡同步' : '手动记录'
+  ]));
+  bodyDetailCsvCache.text = csvSerialize(csvRows);
+  bodyDetailCsvCache.name = `fitlog-身高体重-${new Date().toISOString().slice(0, 10)}.csv`;
+  bodyDetailCsvCache.blob = makeCsvBlob(bodyDetailCsvCache.text);
+
   openDialog('bodyDetailDialog');
+}
+
+// 导出体重 CSV 并调起系统分享（同步，无 await）
+function exportBodyDetailCsv() {
+  const { text, name, blob } = bodyDetailCsvCache;
+  if (!text || !blob) { showToast('暂无体重记录可导出'); return; }
+  shareText(text, 'FitLog 身高体重记录', [{ blob, name }],
+    () => downloadFile(name, blob, 'text/csv;charset=utf-8'));
 }
 
 const fmtPlainNum = value => value == null || value === '' ? '—' : String(Number(value));
@@ -3812,7 +3844,11 @@ function openRemainingPreview() {
       <div class="rp-list">${rows.join('') || '<p class="muted">已经没有剩余动作了。</p>'}</div>
       <button type="button" class="primary-btn runner-preview-close" id="closeRemainingPreviewBtn">返回休息</button>
     </div>`;
-  document.body.appendChild(overlay);
+  // v1.53（问题184）：训练界面是 <dialog showModal()，处于浏览器 top-layer；
+  // 浮层必须挂进 dialog 内部才能盖住训练界面。挂 document.body 会被 dialog 遮挡，
+  // 只有关掉 dialog（点×）后才露出来——这正是用户看到的现象。
+  const runnerDialog = $('runnerDialog');
+  (runnerDialog || document.body).appendChild(overlay);
   const closeBtn = $('closeRemainingPreviewBtn');
   if (closeBtn) closeBtn.onclick = closeRemainingPreview;
 }
@@ -3898,11 +3934,10 @@ function renderRunner(opts = {}) {
     bannerHtml = `<div class="tempo-banner"><div class="tempo-phase-title">纯视频跟练</div><div class="tempo-phase-sub">跟随视频完成动作，结束后自动进入下一项</div></div>`;
   }
 
+  // v1.53（问题185）：video 阶段不再渲染大号 ▶ 三角形（那个按不动的假播放按钮）。
   const numberDisplay = runner.phase === 'done'
     ? '✓'
-    : runner.phase === 'video'
-      ? '▶'
-      : (runner.phase === 'prepare' || runner.phase === 'rest')
+    : (runner.phase === 'prepare' || runner.phase === 'rest')
       ? runner.remaining
       : (exercise.type === 'time' ? getTimedRemaining() : '开始');
 
@@ -3949,12 +3984,11 @@ function renderRunner(opts = {}) {
     ${videoHtml}
     ${bannerHtml}
     ${centerHtml}
-    ${(!centerHtml) ? `<div class="runner-label">${
+    ${(!centerHtml && runner.phase !== 'video') ? `<div class="runner-label">${
       runner.phase === 'prepare' ? '起势准备倒计时'
         : runner.phase === 'rest' ? '休息剩余秒数'
-          : runner.phase === 'video' ? '跟随视频完成本次练习'
-            : runner.phase === 'done' ? '本次训练已全部完成'
-              : '完成本组后记录实际数据'
+          : runner.phase === 'done' ? '本次训练已全部完成'
+            : '完成本组后记录实际数据'
     }</div><div class="runner-number" id="runnerNumber">${numberDisplay}</div>` : ''}
     ${workControlsHtml}
     ${workBottomHtml}
@@ -4019,6 +4053,12 @@ function renderRunner(opts = {}) {
     $('replayVideoBtn').onclick = () => {
       const video = $('runnerVideo');
       if (video) {
+        // v1.53（问题183）：重播同样在真实手势里解锁静音，保证重播有声
+        try {
+          video.muted = false;
+          video.removeAttribute('muted');
+          video.volume = voiceSettings.videoVolume ?? 1;
+        } catch (_) {}
         video.currentTime = 0;
         video.play().catch(() => {});
       }
@@ -4028,7 +4068,15 @@ function renderRunner(opts = {}) {
     const fsBtn = $('fullscreenVideoBtn');
     if (fsBtn) fsBtn.onclick = () => {
       const video = $('runnerVideo');
-      if (video) enterVideoFullscreen(video);
+      if (!video) return;
+      // v1.53（问题183）：点全屏是真实手势，同步取消静音（含属性），确保全屏后有声。
+      // 过去只做全屏不解锁静音，安卓上即使视频在播也没声音。
+      try {
+        video.muted = false;
+        video.removeAttribute('muted');
+        video.volume = voiceSettings.videoVolume ?? 1;
+      } catch (_) {}
+      enterVideoFullscreen(video);
     };
   } else if (runner.phase === 'rest') {
     // v1.52（问题177）：只弹出只读预览，不改动任何计时状态
@@ -4309,6 +4357,7 @@ async function finishSession(openMood = false) {
 
 function closeRunner() {
   stopRunnerClock();
+  closeRemainingPreview(); // v1.53（问题184）：退出训练时收起剩余动作预览，避免残留
   if (!runner) {
     stopAllVideos();
     cancelSpeech();
@@ -5021,6 +5070,7 @@ function bindEvents() {
   $('openBodyDetailBtn').addEventListener('click', () => { closeDialog('bodyStatsDialog'); openBodyDetailDialog(); });
   $('saveBodyBtn').addEventListener('click', saveBodyStatsFromDialog);
   $('bodyDetailAddBtn').addEventListener('click', () => { closeDialog('bodyDetailDialog'); openBodyStatsDialog(); });
+  $('bodyDetailExportBtn').addEventListener('click', exportBodyDetailCsv);
 
   // 运动打卡
   $('quickCheckinBtn').addEventListener('click', openCheckinDialog);

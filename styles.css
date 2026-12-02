@@ -246,7 +246,7 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
 .reps-progress .reps-total{color:inherit;font-size:33px;line-height:1.1}
 .runner-video{width:100%;max-width:360px;max-height:175px;border-radius:14px;background:#0f172a;margin:0 auto 12px;display:block}
 /* v1.52（问题177）：休息时的剩余动作预览浮层（只读，不影响倒计时） */
-.runner-preview-overlay{position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;padding:20px;background:#0f172a8c}
+.runner-preview-overlay{position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;padding:20px;background:#0f172a59}
 .runner-preview-card{width:min(430px,100%);max-height:78vh;overflow:auto;background:#fff;border-radius:18px;padding:18px 18px calc(16px + env(safe-area-inset-bottom));box-shadow:0 14px 44px #0f172a55;text-align:left}
 .runner-preview-card h3{font-size:19px;margin:0 0 5px;color:var(--navy)}
 .runner-preview-card .rp-summary{font-size:12px;color:var(--muted);line-height:1.5;margin:0 0 12px}
