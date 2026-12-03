@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.57';
+const APP_VERSION = '1.58';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -2368,6 +2368,14 @@ function setVideoPreviewSrc(src) {
     wrap.classList.add('hidden');
     return;
   }
+  // v1.58（问题200）：视频元数据加载后自动读真实时长回填输入框，避免沿用默认 300 秒
+  // 导致课程预计用时虚高。用 once 监听，读到的秒数向上取整。
+  video.onloadedmetadata = () => {
+    const d = Math.round(Number(video.duration) || 0);
+    if (d > 0 && $('exercisePureVideo')?.checked && $('videoStatDuration')) {
+      $('videoStatDuration').value = d;
+    }
+  };
   if (src instanceof Blob) {
     draftVideoObjectUrl = URL.createObjectURL(src);
     video.src = draftVideoObjectUrl;
@@ -2533,6 +2541,13 @@ async function saveExercise(event) {
     const planDialog = $('planDialog');
     if (planDialog && planDialog.open && typeof renderPlanEditorLists === 'function') {
       await renderPlanEditorLists();
+    }
+    // v1.58（问题199）：动作（尤其视频时长）改了以后，课程列表与已打开的课程详情的预计用时
+    // 必须同步重算。renderPlans 每次都按最新 exerciseMap 调 estimatePlanMinutes，重渲染即可。
+    if (typeof renderPlans === 'function' && $('planList')) await renderPlans();
+    const detailDialog = $('planDetailDialog');
+    if (detailDialog && detailDialog.open && typeof showPlanDetail === 'function' && detailDialog.dataset.planId) {
+      await showPlanDetail(detailDialog.dataset.planId);
     }
     showToast('动作已保存');
   } catch (error) {
@@ -2712,7 +2727,9 @@ function buildSvgChart(points) {
 // 左右侧每组中间的 20 秒切换休息；动作之间的额外休息在 estimatePlanMinutes 里累加。
 function estimatePlanItemSeconds(item, exercise) {
   if (!exercise) return 0;
-  const sets = clampInt(item.sets, 1, 20, 3);
+  // v1.58（问题200）：组数缺失时按「纯视频 1 组 / 普通动作 3 组」兜底。
+  // 纯视频一组就是完整播一遍视频，旧逻辑统一 fallback 成 3 组会把一个 2 分钟视频算成 3 遍。
+  const sets = clampInt(item.sets, 1, 20, exercise.pureVideo ? 1 : 3);
   const target = clampInt(item.target, 1, 999, 12);
   const rest = clampInt(item.restSeconds, 0, 600, 45);
   const prep = clampInt(exercise.prepSeconds, 0, 30, exercise.pureVideo ? 10 : 5);
@@ -2775,6 +2792,9 @@ function buildPlanDetailHtml(items, exerciseMap) {
 async function showPlanDetail(id) {
   const plan = (await getAll('plans')).find(p => p.id === id);
   if (!plan) return;
+  // v1.58（问题199）：记录当前课程 id，动作时长变化后据此同步刷新详情预计用时
+  const detailDlg = $('planDetailDialog');
+  if (detailDlg) detailDlg.dataset.planId = id;
   const exercises = await getAll('exercises');
   const map = new Map(exercises.map(e => [e.id, e]));
   $('planDetailTitle').textContent = plan.name;
@@ -3193,6 +3213,9 @@ async function savePlan(event) {
     id: oldId || makeId(),
     name: planName,
     items: validItems,
+    // v1.58（问题198）：编辑课程时保留置顶与自定义排序，避免保存后置顶状态丢失
+    pinned: old?.pinned === true,
+    order: typeof old?.order === 'number' ? old.order : undefined,
     createdAt: old?.createdAt || nowIso(),
     updatedAt: nowIso()
   });
