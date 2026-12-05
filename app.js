@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.59';
+const APP_VERSION = '1.60';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -421,6 +421,37 @@ async function copyLastWeekToCurrent() {
 
 const weeklyCellKey = (day, slot) => `${day}-${slot}`;
 
+// v1.60（问题210）：训练完成后自动反写课表——按训练开始时间判定时段（12点前上午 / 12:00–18:59 下午 / 19点起晚上），
+// 把课程以「追加」方式写进训练日期所在周、对应星期与时段的格子；格子里已有该课程则不重复；单动作训练不写。
+function weeklySlotOfHour(hour) {
+  if (hour < 12) return 'morning';
+  if (hour < 19) return 'afternoon';
+  return 'evening';
+}
+async function autoWriteSessionToWeekly(session) {
+  try {
+    const planId = session?.planId;
+    if (!planId || String(planId).startsWith('single:')) return false;
+    const started = new Date(session.startedAt || Date.now());
+    if (isNaN(started.getTime())) return false;
+    const day = WEEK_DAYS[(started.getDay() + 6) % 7];
+    const slot = weeklySlotOfHour(started.getHours());
+    const ws = mondayOfDate(started);
+    const schedule = await getWeeklySchedule();
+    const cells = { ...(schedule.weeks[ws]?.cells || {}) };
+    const key = weeklyCellKey(day, slot);
+    const cell = cells[key] || {};
+    const ids = weeklyCellPlanIds(cell);
+    if (ids.includes(planId)) return false; // 已存在则不重复
+    const nextIds = [...ids, planId];
+    cells[key] = { text: cell.text || '', planId: nextIds[0], planIds: nextIds };
+    await saveWeekCells(ws, cells);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 // v1.52（问题181）：一个格子可以挂多个课程；planId 保留为第一个，兼容旧数据与导入导出
 function weeklyCellPlanIds(cell) {
   if (!cell) return [];
@@ -789,10 +820,13 @@ async function applyWeeklyImport() {
   let newActionCount = 0;
   for (const [name, row] of actionRows) {
     if (exByName.has(name)) continue;
-    const type = unitToType(row.unit);
+    // v1.60（问题209）：CSV 的「每侧」单位导入为次数型 + 左右分步，不再产生左右侧型
+    const importedType = unitToType(row.unit);
+    const legacySide = importedType === 'side';
+    const type = legacySide ? 'reps' : importedType;
     const ex = {
       id: makeId(), name, muscle: row.muscle || '其他', type,
-      leftRight: type === 'side', notes: '', cue: '', prepSeconds: 15,
+      leftRight: legacySide, notes: '', cue: '', prepSeconds: 15,
       defaultTarget: { sets: row.sets, target: row.target, weight: 0, restSeconds: row.rest },
       tempoPhases: parseTempo(row.tempo) || defaultTempoForType(type),
       videoUrl: '', videoBlob: null, pureVideo: false,
@@ -2352,8 +2386,10 @@ async function renderExercises() {
     : '<div class="list-card empty-state">没有找到动作。点击右上角“＋ 添加”创建自己的动作。</div>';
 }
 
+// v1.60（问题209）：记录类型不再有「左右侧型」——左右侧由独立「左右分步」开关决定；
+// 计数/计时各自可与左右分步组合。旧数据 type='side' 兼容显示为次数型（配合左右分步标签）。
 function typeLabel(type) {
-  return ({ reps: '次数型', weight: '负重型', time: '时间型', side: '左右侧型' })[type] || '次数型';
+  return ({ reps: '次数型', weight: '负重型', time: '时间型', side: '次数型' })[type] || '次数型';
 }
 
 function setVideoPreviewSrc(src) {
@@ -2447,8 +2483,11 @@ async function openExerciseEditor(exercise = null) {
   $('exerciseId').value = exercise?.id || '';
   $('exerciseName').value = exercise?.name || '';
   $('exerciseMuscle').value = exercise?.muscle || $('exerciseMuscle').value;
-  $('exerciseType').value = exercise?.type || 'reps';
-  $('exerciseLeftRight').checked = Boolean(exercise?.leftRight);
+  // v1.60（问题209）：去掉「左右侧型」选项；旧数据 type='side' 打开时归一为次数型，
+  // 并据此勾上「左右分步」，保证编辑保存后不丢左右侧（type 与 leftRight 两个维度彻底分开）。
+  const legacySide = exercise?.type === 'side';
+  $('exerciseType').value = legacySide ? 'reps' : (exercise?.type || 'reps');
+  $('exerciseLeftRight').checked = Boolean(exercise?.leftRight) || legacySide;
   $('exerciseVideoFile').value = '';
   $('exerciseVideoUrl').value = exercise?.videoUrl || '';
   draftExerciseVideoBlob = exercise?.videoBlob || null;
@@ -2495,7 +2534,9 @@ async function saveExercise(event) {
     const id = $('exerciseId').value || makeId();
     const old = (await getAll('exercises')).find(e => e.id === id);
     const muscle = await addCustomCategory($('exerciseMuscle').value);
-    const type = $('exerciseType').value;
+    // v1.60（问题209）：类型只取次数/负重/时间三种，左右侧由 leftRight 独立表达。
+    let type = $('exerciseType').value;
+    if (!['reps', 'weight', 'time'].includes(type)) type = 'reps';
     const videoUrl = $('exerciseVideoUrl').value.trim();
     const isPure = Boolean($('exercisePureVideo')?.checked);
 
@@ -4542,7 +4583,10 @@ async function finishSession(openMood = false) {
   runner.session.endedAt = new Date(ended).toISOString();
   runner.session.durationSeconds = Math.max(0, Math.round((ended - new Date(runner.session.startedAt).getTime()) / 1000));
   const finishedSessionId = runner.session.id;
-  await put('sessions', runner.session);
+  const finishedSession = runner.session;
+  await put('sessions', finishedSession);
+  // v1.60（问题210）：训练完成自动反写课表（真实课程、非单动作），按开始时间判定时段追加到对应格子
+  await autoWriteSessionToWeekly(finishedSession);
   runner = null;
   closeDialog('runnerDialog');
   await renderHome();
