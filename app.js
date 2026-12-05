@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.58';
+const APP_VERSION = '1.59';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -2468,7 +2468,7 @@ async function openExerciseEditor(exercise = null) {
   $('exPrepSeconds').value = exercise?.prepSeconds ?? (pureVideo ? 10 : 5);
   const vs = exercise?.videoStats || {};
   $('videoStatDuration').value = vs.durationSeconds ?? 300;
-  $('videoStatSets').value = vs.sets ?? 3;
+  $('videoStatSets').value = vs.sets ?? 1; // v1.59（问题201）：纯视频默认组数 1
   $('videoStatWeightMode').value = vs.weightMode || 'self';
   $('videoStatWeightKg').value = vs.weightKg ?? 0;
   $('videoStatNote').value = vs.note || '';
@@ -2523,7 +2523,7 @@ async function saveExercise(event) {
       pureVideo: isPure,
       videoStats: isPure ? {
         durationSeconds: clampInt($('videoStatDuration').value, 1, 7200, 300),
-        sets: clampInt($('videoStatSets').value, 1, 20, 3),
+        sets: clampInt($('videoStatSets').value, 1, 20, 1), // v1.59（问题201）：纯视频默认组数 1
         weightMode: $('videoStatWeightMode').value === 'weighted' ? 'weighted' : 'self',
         weightKg: Math.max(0, Number($('videoStatWeightKg').value) || 0),
         note: $('videoStatNote').value.trim()
@@ -2843,9 +2843,17 @@ async function persistPlanOrder(orderedPlans) {
 }
 
 async function renderPlans() {
-  const plans = sortPlansForDisplay(await getAll('plans'));
+  let plans = sortPlansForDisplay(await getAll('plans'));
   const exercises = await getAll('exercises');
   const map = new Map(exercises.map(e => [e.id, e]));
+  // v1.59（问题202）：课程检索——按课程名或其包含的动作名筛选，不影响排序与置顶
+  const q = ($('planSearch')?.value || '').trim().toLowerCase();
+  if (q) {
+    plans = plans.filter(p => {
+      if ((p.name || '').toLowerCase().includes(q)) return true;
+      return (p.items || []).some(i => (map.get(i.exerciseId)?.name || '').toLowerCase().includes(q));
+    });
+  }
   $('planList').innerHTML = plans.length
     ? plans.map((p, idx) => {
         const minutes = estimatePlanMinutes(p.items || [], map);
@@ -2869,7 +2877,8 @@ async function renderPlans() {
           </div>
         </article>`;
       }).join('')
-    : '<div class="list-card empty-state">还没有训练课程。点击右上角新建第一套课程。</div>';
+    : (q ? '<div class="list-card empty-state">没有找到匹配的课程，换个关键词试试。</div>'
+         : '<div class="list-card empty-state">还没有训练课程。点击右上角新建第一套课程。</div>');
 }
 
 /* ===== 本周课表渲染与编辑（v1.37 转置视图） ===== */
@@ -3639,7 +3648,11 @@ function setupRunnerPhase(isFirstStart = false, opts = {}) {
     if (isSwitch) {
       speak(`左侧完成，休息${SIDE_SWITCH_SECONDS}秒，调整到右侧后继续。`, true, 'key');
     } else {
-      speak(`本组完成，休息${runner.remaining}秒。`, true, 'key');
+      // v1.59（问题204）：休息开始时播报下一个动作的名称（组间休息为同动作下一组，名称一致）
+      const nextName = runner.pendingAdvance
+        ? (runner.items[runner.pendingAdvance.index]?.exercise?.name || '下一动作')
+        : '下一动作';
+      speak(`本组完成，休息${runner.remaining}秒，接下来是${nextName}。`, true, 'key');
     }
     renderRunner();
     startCountdownLoop('rest');
@@ -4083,15 +4096,22 @@ function renderRunner(opts = {}) {
 
   const defaultVal = item.target || exercise.defaultTarget?.target || 12;
 
-  // 工作阶段有节拍：页面最下方 = 已完成次数 + 大号黑色倒计时 + 暂停/继续（黄）+ 停止（红）
+  // 工作阶段有节拍：页面最下方 = 进度（小字）+ 大号倒计时 + 暂停/继续（黄）+ 停止（红）
+  // v1.59（问题206/207）：计时型去掉重复的「剩余 X/Y 秒」进度行，只留中央圆圈节拍 + 下方一个大倒计时；
+  // 计数型保留次数但改为 compact 小字（20px），不再与下方大倒计时重复、不再贴紧圆圈。
   let workBottomHtml = '';
   if (runner.phase === 'work' && currentPhase) {
+    const isTimed = exercise.type === 'time';
+    const sideText = split ? ` · ${runner.sideStage === 'right' ? '右侧' : '左侧'}` : '';
+    const progressHtml = isTimed
+      ? ''
+      : `<div class="reps-progress compact">已完成 <b id="repsDone">${runner.completedRepsInSet}</b> / <b class="reps-total">${item.target || exercise.defaultTarget?.target || '—'}</b> 次${sideText}</div>`;
     workBottomHtml = `
       <div class="work-bottom">
-        <div class="reps-progress">${exercise.type === 'time' ? `剩余 <b id="repsDone">${getTimedRemaining()}</b> / <b class="reps-total">${item.target || exercise.defaultTarget?.target || '—'}</b> 秒` : `已完成 <b id="repsDone">${runner.completedRepsInSet}</b> / <b class="reps-total">${item.target || exercise.defaultTarget?.target || '—'}</b> 次`}${split ? ` · ${runner.sideStage === 'right' ? '右侧' : '左侧'}` : ''}</div>
+        ${progressHtml}
         <div class="work-countdown-row">
           <button type="button" class="cd-side-btn cd-pause" id="workPauseBtn" title="暂停/继续">⏸</button>
-          <div class="runner-number" id="runnerNumber">${exercise.type === 'time' ? getTimedRemaining() : Math.max(0, runner.tempoSecLeft)}</div>
+          <div class="runner-number" id="runnerNumber">${isTimed ? getTimedRemaining() : Math.max(0, runner.tempoSecLeft)}</div>
           <button type="button" class="cd-side-btn cd-stop" id="workStopBtn" title="结束训练">⏹</button>
         </div>
         <button type="button" class="give-up-btn" id="giveUpBtn">做不动了 · 休息</button>
@@ -4103,8 +4123,9 @@ function renderRunner(opts = {}) {
   let workControlsHtml = '';
   if (runner.phase === 'work' && !hasTempo) {
     if (exercise.type === 'time' && !split) {
-      // v1.46：无节拍计时型动作不再手填秒数，大号数字（上方通用 runnerNumber）倒数到 0 后自动结算
-      workControlsHtml = `<div class="reps-progress">剩余 <b id="repsDone">${getTimedRemaining()}</b> / <b class="reps-total">${item.target || exercise.defaultTarget?.target || '—'}</b> 秒</div>`;
+      // v1.59（问题206）：无节拍计时型不再显示「剩余 X/Y 秒」进度行（与上方大倒计时重复），
+      // 只保留一个倒计时大数字，到 0 自动结算。
+      workControlsHtml = '';
     } else {
       workControlsHtml = `
         <div class="runner-inputs">${
@@ -4124,12 +4145,17 @@ function renderRunner(opts = {}) {
     ${videoHtml}
     ${bannerHtml}
     ${centerHtml}
-    ${(!centerHtml && runner.phase !== 'video') ? `<div class="runner-label">${
-      runner.phase === 'prepare' ? '起势准备倒计时'
-        : runner.phase === 'rest' ? '休息剩余秒数'
-          : runner.phase === 'done' ? '本次训练已全部完成'
-            : '完成本组后记录实际数据'
-    }</div><div class="runner-number" id="runnerNumber">${numberDisplay}</div>` : ''}
+    ${(!centerHtml && runner.phase !== 'video') ? `${
+      // v1.59（问题206）：无节拍计时型把大倒计时包进呼吸节奏圈（缓慢缩放），只显示倒计时不数个数
+      (runner.phase === 'work' && exercise.type === 'time')
+        ? `<div class="breath-circle"><div class="runner-number" id="runnerNumber">${numberDisplay}</div><div class="breath-caption">跟随圆圈呼吸</div></div>`
+        : `<div class="runner-label">${
+            runner.phase === 'prepare' ? '起势准备倒计时'
+              : runner.phase === 'rest' ? '休息剩余秒数'
+                : runner.phase === 'done' ? '本次训练已全部完成'
+                  : '完成本组后记录实际数据'
+          }</div><div class="runner-number" id="runnerNumber">${numberDisplay}</div>`
+    }` : ''}
     ${workControlsHtml}
     ${workBottomHtml}
     ${runner.phase === 'prepare'
@@ -4317,6 +4343,14 @@ function giveUpSet() {
   // 左右侧：当前正在做的一侧用实际完成数，已完成的一侧沿用已记录值
   const left = split ? (runner.sideStage === 'left' ? doneValue : (runner.leftDone ?? doneValue)) : null;
   const right = split ? (runner.sideStage === 'right' ? doneValue : (runner.rightDone ?? 0)) : null;
+  // v1.59（问题203）：左右侧动作「做不动了」应先换侧，而不是直接进下一组。
+  // 左侧力竭：记下左侧实际完成数 → 走切换休息 → 右侧继续；右侧力竭才真正结算进下一组。
+  if (split && runner.sideStage === 'left') {
+    runner.leftDone = doneValue;
+    if (!isTimed) speak(String(doneValue), true, 'count');
+    beginSideSwitch();
+    return;
+  }
   // 做不动了：记录真实做过的数量（可能为 0），不补目标值
   recordSet(exercise, {
     reps: exercise.type === 'time' || split ? null : doneValue,
@@ -4387,7 +4421,7 @@ function recordPureVideoSetIfNeeded() {
     leftReps: null,
     rightReps: null,
     durationSeconds: actualSec ?? clampInt(vs.durationSeconds, 1, 7200, 300),
-    plannedSets: clampInt(vs.sets, 1, 20, 3),
+    plannedSets: clampInt(vs.sets, 1, 20, 1), // v1.59（问题201）：纯视频默认组数 1
     weightMode: vs.weightMode || 'self',
     weightKg: vs.weightMode === 'weighted' ? Math.max(0, Number(vs.weightKg) || 0) : 0,
     videoNote: vs.note || ''
@@ -5248,6 +5282,14 @@ function bindEvents() {
 
   // 课程事件
   $('addPlanBtn').addEventListener('click', () => openPlanEditor());
+  // v1.59（问题202）：课程检索
+  $('planSearch').addEventListener('input', () => { syncSearchClearState('planSearch'); renderPlans(); });
+  $('clearPlanSearchBtn').addEventListener('click', () => {
+    $('planSearch').value = '';
+    syncSearchClearState('planSearch');
+    renderPlans();
+    $('planSearch').focus();
+  });
   $('planForm').addEventListener('submit', savePlan);
   $('startSingleTrainBtn').addEventListener('click', startSingleTraining);
   $('previewPlanBtn').addEventListener('click', previewPlanDraft);
