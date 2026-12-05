@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.60';
+const APP_VERSION = '1.61';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -163,6 +163,10 @@ let savingExercise = false;
 let draftExerciseVideoBlob = null;
 let draftVideoObjectUrl = null;
 let runnerVideoObjectUrl = null;
+
+// v1.61：Service Worker 注册引用与"是否有新版本待更新"标记
+let swRegistration = null;
+let swUpdateReady = false; // 发现新 sw.js 已安装，等待页面刷新生效
 let detailVideoObjectUrl = null;
 let wakeLockSentinel = null;
 // v1.46：标记本次进入视频阶段是否来自用户手势（点「立即开始」/点视频），
@@ -2046,8 +2050,13 @@ function initPullRefresh() {
     if (!pulling) { reset(); return; }
     pulling = false;
     if (pullAmount > 55) {
-      refreshCurrentPage();
-      showToast('已刷新当前页面内容');
+      // v1.61：下拉先查新版本。有新版→整页刷新加载新代码；无新版→照旧只刷当前页数据
+      checkForAppUpdate({ fromPull: true }).then(updated => {
+        if (!updated) {
+          refreshCurrentPage();
+          showToast('已刷新当前页面内容');
+        }
+      });
     }
     pullAmount = 0;
     reset();
@@ -5136,6 +5145,8 @@ function bindEvents() {
   }));
   $('homeStartBtn').addEventListener('click', () => navigate('plans'));
   $('helpBtn').addEventListener('click', () => openDialog('helpDialog'));
+  // v1.61：手动检查更新
+  $('btnCheckUpdate')?.addEventListener('click', () => checkForAppUpdate());
 
   // 动作库事件
   $('addExerciseBtn').addEventListener('click', () => openExerciseEditor());
@@ -5801,9 +5812,72 @@ async function init() {
     console.error(error);
     alert(`FitLog初始化失败：${error.message}。请使用较新的Chrome浏览器，并确认未处于无痕模式。`);
   }
-  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
-    navigator.serviceWorker.register('./sw.js').catch(error => console.warn('Service Worker注册失败', error));
+  registerServiceWorker();
+}
+
+// v1.61：注册 SW 并监听新版本。首次安装不提示，只有旧版控制页面时发现新版才算"可更新"。
+function registerServiceWorker() {
+  if (!('serviceWorker' in navigator)) return;
+  if (!(location.protocol === 'https:' || location.hostname === 'localhost')) return;
+  const hadController = Boolean(navigator.serviceWorker.controller);
+  navigator.serviceWorker.register('./sw.js').then(reg => {
+    swRegistration = reg;
+    reg.addEventListener('updatefound', () => {
+      const nw = reg.installing;
+      if (!nw) return;
+      nw.addEventListener('statechange', () => {
+        if ((nw.state === 'installed' || nw.state === 'activated') && hadController) {
+          swUpdateReady = true; // 新版本已就绪，等用户下拉或点按钮时刷新生效
+        }
+      });
+    });
+    // 新 SW 接管页面时兜底：某些时序下新版本已 skipWaiting 激活，updatefound 不会再触发
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (hadController && navigator.serviceWorker.controller) swUpdateReady = true;
+    });
+    // 每次打开主动查一次新版，做到"联网打开即发现"
+    reg.update().catch(() => {});
+  }).catch(error => console.warn('Service Worker注册失败', error));
+}
+
+// v1.61：等待 updatefound 安装完成（带超时），返回是否有新版本就绪
+function waitForUpdateReady(timeoutMs = 5000) {
+  return new Promise(resolve => {
+    if (swUpdateReady) return resolve(true);
+    const started = Date.now();
+    const timer = setInterval(() => {
+      if (swUpdateReady) { clearInterval(timer); resolve(true); }
+      else if (Date.now() - started >= timeoutMs) { clearInterval(timer); resolve(false); }
+    }, 120);
+  });
+}
+
+// v1.61：检查更新。有新版则（训练中先存快照）刷新页面加载新代码；无新版按来源给提示。
+async function checkForAppUpdate({ fromPull = false } = {}) {
+  if (!('serviceWorker' in navigator) || !swRegistration) {
+    if (!fromPull) showToast('当前环境不支持在线更新');
+    return false;
   }
+  let foundEvent = false;
+  const onFound = () => { foundEvent = true; };
+  swRegistration.addEventListener('updatefound', onFound, { once: true });
+  try {
+    await swRegistration.update();
+  } catch (_) {
+    swRegistration.removeEventListener('updatefound', onFound);
+    if (!fromPull) showToast('检查更新失败，请联网后重试');
+    return false;
+  }
+  const ready = await waitForUpdateReady(5000);
+  swRegistration.removeEventListener('updatefound', onFound);
+  if (!ready) {
+    if (!fromPull) showToast(foundEvent ? '新版本下载中，稍后下拉即可更新' : '已是最新版本');
+    return false;
+  }
+  if (runner && runner.phase !== 'done') saveRunnerSnapshot();
+  showToast('发现新版本，正在更新…');
+  setTimeout(() => location.reload(), 400);
+  return true;
 }
 
 document.addEventListener('DOMContentLoaded', init);
