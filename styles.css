@@ -415,6 +415,9 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
 .weekly-missed-mark{display:inline-flex;align-items:center;justify-content:center;width:17px;height:17px;border-radius:50%;background:#fee2e2;color:#b91c1c;font-size:12px;font-weight:800;margin-right:4px;vertical-align:middle}
 .weekly-cell-text{display:block;color:var(--ink);word-break:break-word;margin-bottom:3px}
 .weekly-plan-link{display:inline-block;border:0;background:#e3f0ff;color:#1257a0;border-radius:7px;padding:3px 6px;font-size:11px;font-weight:600;cursor:pointer;margin-bottom:3px;max-width:100%;word-break:break-word}
+/* v1.62（问题212-2）：每个课程单独一行，勾紧跟在课程名前 */
+.weekly-plan-entry{display:block;margin-bottom:2px}
+.weekly-plan-entry .weekly-done-mark,.weekly-plan-entry .weekly-missed-mark{margin-right:3px}
 .weekly-edit-cell{border:0;background:transparent;color:#8fa1b5;cursor:pointer;font-size:12px;padding:0 3px}
 /* v1.52（问题181）：时段格常驻加号 + 同格多课程编辑列表 */
 .weekly-add-cell{border:0;background:#eaf6ee;color:#2f7a4d;border-radius:7px;padding:1px 6px;font-size:12px;font-weight:800;cursor:pointer;margin-top:2px}

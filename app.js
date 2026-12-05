@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.61';
+const APP_VERSION = '1.62';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -398,26 +398,64 @@ async function switchWeeklyWeek(weekStart, createIfMissing = false) {
   await renderWeeklyTable();
 }
 
-// v1.55（问题191）：沿用上周课表——把「上一周」的所有格子复制到当前查看周。
+// v1.62（问题212-1）：训练反写进课表的课程属于「临时记录」，用 cell.autoPlanIds 单独标记。
+// 固定课表 = 文字 + 非临时课程；「用上周课表」只复制固定课表，不把上周的临时反写课程带进来。
+function weeklyCellAutoPlanIds(cell) {
+  if (!cell) return [];
+  const all = weeklyCellPlanIds(cell);
+  const auto = Array.isArray(cell.autoPlanIds) ? cell.autoPlanIds : [];
+  return [...new Set(auto.filter(id => all.includes(id)))];
+}
+function weeklyCellFixedPlanIds(cell) {
+  const auto = new Set(weeklyCellAutoPlanIds(cell));
+  return weeklyCellPlanIds(cell).filter(id => !auto.has(id));
+}
+function weeklyCellHasFixedContent(cell) {
+  if (!cell) return false;
+  return Boolean(String(cell.text || '').trim() || weeklyCellFixedPlanIds(cell).length);
+}
+// 取一个格子的「固定部分」；全是临时反写（且无文字）则返回 null，表示这格不该被复制。
+function weeklyCellFixedOnly(cell) {
+  if (!cell) return null;
+  const text = cell.text || '';
+  const ids = weeklyCellFixedPlanIds(cell);
+  if (!text && !ids.length) return null;
+  return { text, planId: ids[0] || '', planIds: ids };
+}
+
+// v1.55（问题191）：沿用上周课表——把「上一周」的固定课表复制到当前查看周。
 // 只复制课表格子内容（文字 + 课程列表），不动历史周、课程与训练记录。
+// v1.62（问题212-1）：上周的临时反写课程不复制；本周已有的临时反写课程保留。
 async function copyLastWeekToCurrent() {
   const target = await ensureWeeklyViewWeek();
   const source = addDaysToDate(target, -7);
   const schedule = await getWeeklySchedule();
   const srcCells = schedule.weeks[source]?.cells || {};
-  const filled = Object.keys(srcCells).filter(k => {
-    const c = srcCells[k];
-    return c && (c.text || (Array.isArray(c.planIds) && c.planIds.length) || c.planId);
+  const fixed = {};
+  Object.entries(srcCells).forEach(([k, c]) => {
+    const only = weeklyCellFixedOnly(c);
+    if (only) fixed[k] = only;
   });
+  const filled = Object.keys(fixed);
   if (!filled.length) { showToast('上一周没有可沿用的课表安排'); return false; }
   const curCells = schedule.weeks[target]?.cells || {};
-  const hasCurrent = Object.keys(curCells).some(k => {
-    const c = curCells[k];
-    return c && (c.text || (Array.isArray(c.planIds) && c.planIds.length) || c.planId);
-  });
+  const hasCurrent = Object.keys(curCells).some(k => weeklyCellHasFixedContent(curCells[k]));
   if (hasCurrent && !confirm(`当前周已有安排，沿用 ${source} 那周会覆盖，是否继续？`)) return false;
   const copied = {};
-  filled.forEach(k => { copied[k] = JSON.parse(JSON.stringify(srcCells[k])); });
+  filled.forEach(k => { copied[k] = JSON.parse(JSON.stringify(fixed[k])); });
+  // 本周已有的临时反写项不属于「固定课表」，沿用上周时不覆盖掉它们
+  Object.entries(curCells).forEach(([k, c]) => {
+    const autoIds = weeklyCellAutoPlanIds(c);
+    if (!autoIds.length) return;
+    const base = copied[k] || { text: '', planId: '', planIds: [] };
+    const ids = weeklyCellPlanIds(base);
+    // 已作为固定课程复制过来的，不再标记为临时（同一门课保留固定身份）
+    const nextAuto = autoIds.filter(id => !ids.includes(id));
+    const nextIds = [...ids, ...nextAuto];
+    const cell = { text: base.text || '', planId: nextIds[0] || '', planIds: nextIds };
+    if (nextAuto.length) cell.autoPlanIds = nextAuto;
+    copied[k] = cell;
+  });
   await saveWeekCells(target, copied);
   weeklyCopiedFromWeek = target;
   return true;
@@ -448,7 +486,9 @@ async function autoWriteSessionToWeekly(session) {
     const ids = weeklyCellPlanIds(cell);
     if (ids.includes(planId)) return false; // 已存在则不重复
     const nextIds = [...ids, planId];
-    cells[key] = { text: cell.text || '', planId: nextIds[0], planIds: nextIds };
+    // v1.62（问题212-1）：反写的课程标记为「临时」，不参与「用上周课表」复制
+    const nextAuto = [...new Set([...weeklyCellAutoPlanIds(cell), planId])];
+    cells[key] = { text: cell.text || '', planId: nextIds[0], planIds: nextIds, autoPlanIds: nextAuto };
     await saveWeekCells(ws, cells);
     return true;
   } catch (_) {
@@ -529,6 +569,25 @@ function weeklyCellDoneState(cell, dateStr, slotKey, sessions) {
   // v1.52：不再按上午 12 点截止，全天统一当天结束后才判定未完成
   const deadline = new Date(`${dateStr}T23:59:59`).getTime();
   return Date.now() > deadline ? 'missed' : 'pending';
+}
+
+// v1.62（问题212-2）：单个课程当天是否完成——同一格里有几门课程就各自打勾，勾打在课程名前面。
+// 有任意一次该课程的训练记录即算完成；当天过完后仍没有则显示未完成的红叉。
+function weeklyPlanDoneState(planId, dateStr, sessions) {
+  if (!planId) return null;
+  let matched = false;
+  try {
+    matched = (sessions || []).some(s =>
+      s.planId === planId && isoDateLocal(new Date(s.startedAt)) === dateStr);
+  } catch (_) { matched = false; }
+  if (matched) return 'done';
+  const deadline = new Date(`${dateStr}T23:59:59`).getTime();
+  return Date.now() > deadline ? 'missed' : 'pending';
+}
+function weeklyMarkHtml(state) {
+  if (state === 'done') return '<span class="weekly-done-mark" title="已完成">✓</span>';
+  if (state === 'missed') return '<span class="weekly-missed-mark" title="已过时间未完成">✕</span>';
+  return '';
 }
 
 /* ===== 课表 CSV 模板 / 导入 / 导出（v1.37） ===== */
@@ -738,14 +797,19 @@ async function buildWeeklyCsvState(weekStart = null) {
       for (const slot of WEEK_SLOTS) {
         const cell = cells[weeklyCellKey(day, slot.key)];
         if (!cell || (!cell.text && !weeklyCellPlanIds(cell).length)) continue;
-        const state = weeklyCellDoneState(cell, dateByDay[day], slot.key, sessions);
         // v1.52（问题181）：多个课程各导出一行（表头保持原样，模板不变）
+        // v1.62（问题212-2）：完成状态按每门课程单独判定，与课表界面逐个勾选一致
         const ids = weeklyCellPlanIds(cell);
-        (ids.length ? ids : ['']).forEach((pid, idx) => rows.push([
-          ws, day, slot.label, idx === 0 ? (cell.text || '') : '',
-          pid ? (planMap.get(pid)?.name || '') : '',
-          weeklyDoneLabel(state)
-        ]));
+        (ids.length ? ids : ['']).forEach((pid, idx) => {
+          const state = pid
+            ? weeklyPlanDoneState(pid, dateByDay[day], sessions)
+            : weeklyCellDoneState(cell, dateByDay[day], slot.key, sessions);
+          rows.push([
+            ws, day, slot.label, idx === 0 ? (cell.text || '') : '',
+            pid ? (planMap.get(pid)?.name || '') : '',
+            weeklyDoneLabel(state)
+          ]);
+        });
       }
     }
   }
@@ -2964,19 +3028,20 @@ async function renderWeeklyTable() {
       const cell = cellMap[weeklyCellKey(d.day, slot.key)];
       const text = cell?.text ? `<span class="weekly-cell-text">${escapeHtml(cell.text)}</span>` : '';
       // v1.52（问题181）：同一时段可显示多个课程链接
+      // v1.62（问题212-2）：每门课程单独判定、在课程名前各自打勾，不再整格一个勾
       const planIds = weeklyCellPlanIds(cell);
       const planHtml = planIds.map(pid => {
         const plan = planMap.get(pid);
-        return plan
+        const mark = weeklyMarkHtml(weeklyPlanDoneState(pid, dateByDay[d.day], sessions));
+        const link = plan
           ? `<button type="button" class="weekly-plan-link" data-weekly-view-plan="${escapeHtml(plan.id)}">${escapeHtml(plan.name)} ›</button>`
           : '<span class="weekly-cell-text muted">课程已删除</span>';
+        return `<span class="weekly-plan-entry">${mark}${link}</span>`;
       }).join('');
       const attr = `${d.day}|${slot.key}`;
-      const state = weeklyCellDoneState(cell, dateByDay[d.day], slot.key, sessions);
-      const mark = state === 'done'
-        ? '<span class="weekly-done-mark" title="已完成">✓</span>'
-        : state === 'missed'
-          ? '<span class="weekly-missed-mark" title="已过时间未完成">✕</span>' : '';
+      // v1.62：只有纯文字格（没有关联课程）才保留整格勾，避免一个勾管一个时段
+      const state = planIds.length ? null : weeklyCellDoneState(cell, dateByDay[d.day], slot.key, sessions);
+      const mark = weeklyMarkHtml(state);
       // v1.52（问题181）：每个时段格都常驻一个「＋」，点它可直接加课程；空格保留「＋ 添加」提示
       const hasContent = Boolean(text || planHtml);
       const plusBtn = `<button type="button" class="weekly-add-cell" data-weekly-cell="${escapeHtml(attr)}" title="添加课程">＋</button>`;
@@ -3110,8 +3175,13 @@ async function saveWeeklyCell() {
   // v1.52（问题181）：保存同一时段的多个课程；planId 保留第一个以兼容旧逻辑与 CSV
   const planIds = [...weeklyEditingPlanIds];
   const key = weeklyCellKey(weeklyEditingCell.day, weeklyEditingCell.slot);
-  if (text || planIds.length) cells[key] = { text, planId: planIds[0] || '', planIds };
-  else delete cells[key];
+  if (text || planIds.length) {
+    // v1.62（问题212-1）：手动编辑同一格时保留原有「临时反写」标记，避免把临时课程变成固定课表
+    const autoIds = weeklyCellAutoPlanIds(cells[key]).filter(id => planIds.includes(id));
+    const cell = { text, planId: planIds[0] || '', planIds };
+    if (autoIds.length) cell.autoPlanIds = autoIds;
+    cells[key] = cell;
+  } else delete cells[key];
   await saveWeekCells(weekStart, cells);
   closeDialog('weeklyCellDialog');
   weeklyEditingCell = null;
