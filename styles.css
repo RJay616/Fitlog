@@ -274,15 +274,7 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
 /* v1.56（问题196）：iOS 上关闭浮层实时模糊，降低合成开销，避免背后倒计时掉帧；科幻玻璃观感保留 */
 @supports (-webkit-touch-callout: none) {
   .runner-preview-card{-webkit-backdrop-filter:none;backdrop-filter:none;background:linear-gradient(160deg,rgba(10,40,70,.68),rgba(6,22,42,.6))}
-  .video-fs-tip{-webkit-backdrop-filter:none;backdrop-filter:none}
 }
-/* v1.55（问题192）：纯视频静音播放时的「一键全屏有声」提示 */
-.video-fs-tip{position:fixed;z-index:65;left:50%;bottom:calc(14px + env(safe-area-inset-bottom));transform:translateX(-50%);width:min(330px,90vw);background:linear-gradient(150deg,rgba(12,42,72,.92),rgba(8,26,48,.9));border:1px solid rgba(130,225,255,.6);border-radius:14px;padding:12px 34px 12px 14px;color:#e9fbff;text-align:center;box-shadow:0 0 22px rgba(70,200,255,.28),inset 0 0 26px rgba(80,200,255,.08);-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);animation:vftIn .28s ease}
-.video-fs-tip .vft-title{font-size:13px;font-weight:800;letter-spacing:.5px}
-.video-fs-tip .vft-sub{font-size:11px;color:#a9d9ee;margin:3px 0 9px}
-.video-fs-tip .vft-btn{border:1px solid rgba(160,240,255,.75);border-radius:10px;background:linear-gradient(180deg,rgba(40,150,200,.75),rgba(20,90,150,.75));color:#fff;font-size:13px;font-weight:800;padding:9px 16px;box-shadow:0 0 14px rgba(80,210,255,.3)}
-.video-fs-tip .vft-close{position:absolute;top:6px;right:8px;border:0;background:transparent;color:#9fd8ee;font-size:20px;line-height:1;padding:2px 6px}
-@keyframes vftIn{from{opacity:0;transform:translate(-50%,16px)}to{opacity:1;transform:translate(-50%,0)}}
 .tempo-banner{background:linear-gradient(135deg,#1e3a8a,#2563eb);color:#fff;border-radius:18px;padding:14px 16px;max-width:400px;margin:10px auto 14px;box-shadow:0 8px 20px #2563eb26}
 .tempo-banner.rest-mode{background:linear-gradient(135deg,#0f766e,#14b8a6)}
 .tempo-banner.prep-mode{background:linear-gradient(135deg,#b45309,#f59e0b)}
@@ -302,8 +294,6 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
 .runner-controls button{border:0;border-radius:12px;padding:11px 15px;font-weight:750;font-size:13px}
 .runner-controls .main{background:var(--blue);color:#fff}
 .runner-controls .alt{background:#e8edf4;color:#40536a}
-/* v1.57：全程有声开关已开启时的高亮态 */
-.runner-controls .alt.sound-on{background:#0b8a5a;color:#fff;box-shadow:0 0 0 2px rgba(11,138,90,.22)}
 .runner-inputs{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;max-width:360px;margin:12px auto;text-align:left}
 .runner-inputs label{font-size:11px;color:var(--muted);display:grid;gap:5px}
 .runner-inputs input{width:100%;padding:10px;border:1px solid var(--line);border-radius:10px;background:white;font-size:16px}
