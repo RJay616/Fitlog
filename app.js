@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.65';
+const APP_VERSION = '1.66';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -183,6 +183,9 @@ let wakeLockSentinel = null;
 // v1.46：标记本次进入视频阶段是否来自用户手势（点「立即开始」/点视频），
 // 自然倒计时结束时为 false，iOS 上保持静音播放，避免被 Safari 自动暂停
 let videoEnterFromGesture = false;
+// v1.66（问题223/224）：iOS 原生全屏退出时间戳；退出瞬间系统可能触发 visibilitychange，
+// 这里用于避免把「刚退出全屏、正在继续播放的视频」误判为切后台而暂停。
+let iosVideoFullscreenExitAt = 0;
 
 // 音频与语音状态
 let audioCtx = null;
@@ -1452,6 +1455,86 @@ function enterVideoFullscreen(videoEl) {
   } catch (_) {}
 }
 
+// v1.66（问题224）：主动退出视频原生全屏。
+// iOS 上点视频进的是 webkitEnterFullscreen 原生播放器，它不会因为页面重渲染、
+// pause() 或重新设置 playsinline 而自动关闭；组间休息必须显式调 webkitExitFullscreen，
+// 否则休息倒计时界面被全屏层挡住，下一组还会在同一个全屏播放器里继续播。
+function exitVideoFullscreen(videoEl) {
+  if (!videoEl) return;
+  iosVideoFullscreenExitAt = Date.now();
+  try {
+    if (typeof videoEl.webkitExitFullscreen === 'function' &&
+        (videoEl.webkitDisplayingFullscreen || isVideoFullscreen(videoEl))) {
+      videoEl.webkitExitFullscreen();
+      return;
+    }
+  } catch (_) {}
+  try {
+    if (document.fullscreenElement === videoEl && typeof document.exitFullscreen === 'function') {
+      document.exitFullscreen();
+      return;
+    }
+  } catch (_) {}
+  try {
+    if (document.webkitFullscreenElement && typeof document.webkitExitFullscreen === 'function') {
+      document.webkitExitFullscreen();
+    }
+  } catch (_) {}
+}
+
+// v1.66（问题223）：iOS 原生全屏退出后恢复内联播放。
+// 系统退出全屏时会把视频暂停；此时若训练仍在视频/准备阶段且不是用户主动暂停，
+// 就主动 play() 一次。有声被拒则立即降级静音重播，绝不出现"卡住不动"。
+function resumeInlineVideoAfterFullscreen(videoEl) {
+  setTimeout(() => {
+    if (!videoEl || !videoEl.isConnected) return;
+    if (!runner || runner.paused || runner.phase === 'done' || runner.phase === 'rest') return;
+    if (runner.phase !== 'video' && runner.phase !== 'prepare') return;
+    if (!videoEl.paused) return;
+    const fallbackMuted = () => {
+      try { videoEl.muted = true; videoEl.setAttribute('muted', ''); } catch (_) {}
+      const p2 = videoEl.play();
+      if (p2 && typeof p2.catch === 'function') {
+        p2.catch(() => {
+          setTimeout(() => {
+            if (videoEl.isConnected && videoEl.paused) videoEl.play().catch(() => {});
+          }, 250);
+        });
+      }
+    };
+    try {
+      videoEl.muted = false;
+      videoEl.removeAttribute('muted');
+      videoEl.volume = voiceSettings.videoVolume ?? 1;
+    } catch (_) {}
+    const p = videoEl.play();
+    if (p && typeof p.catch === 'function') p.catch(fallbackMuted);
+  }, 80);
+}
+
+// v1.66（问题223）：给训练 video 挂一次 iOS 全屏退出监听。
+// video 元素在多组之间复用，用 dataset 标记防止重复绑定。
+// iOS 各版本事件支持不一致：webkitendfullscreen 与 webkitpresentationmodechanged 都挂；
+// 后者偶发多报，用 wasVideoFullscreen 标记过滤掉"从未进过全屏"的回调。
+function watchVideoFullscreenExit(videoEl) {
+  if (!videoEl || !isIOSDevice()) return;
+  if (videoEl.dataset.fsExitWatched === '1') return;
+  videoEl.dataset.fsExitWatched = '1';
+  videoEl.addEventListener('webkitbeginfullscreen', () => {
+    videoEl.dataset.wasVideoFullscreen = '1';
+  });
+  const onExit = () => {
+    iosVideoFullscreenExitAt = Date.now();
+    if (videoEl.dataset.wasVideoFullscreen !== '1') return;
+    videoEl.dataset.wasVideoFullscreen = '0';
+    resumeInlineVideoAfterFullscreen(videoEl);
+  };
+  videoEl.addEventListener('webkitendfullscreen', onExit);
+  videoEl.addEventListener('webkitpresentationmodechanged', () => {
+    if (videoEl.webkitPresentationMode && videoEl.webkitPresentationMode !== 'fullscreen') onExit();
+  });
+}
+
 // v1.49：纯视频自动播放统一封装（按 Gemini 方案移植）。
 // 核心规则：iOS 上非用户手势的自动播放必须保持 muted=true，否则会被 Safari 拦截并暂停；
 // 只有在真实点击手势里（点「立即开始」）才传 unmuteOnStart/fullscreenOnStart 去开声+全屏。
@@ -1459,6 +1542,8 @@ function enterVideoFullscreen(videoEl) {
 // 注意：绝不使用 navigator.userActivation 判断手势——定时器回调里它会误报 true（v1.47 根因）。
 function bindPureVideoAutoplay(videoEl, { loop = false, unmuteOnStart = false, fullscreenOnStart = false, forceMuted = false, onEnded = null } = {}) {
   if (!videoEl) return;
+  // v1.66（问题223）：只挂一次 iOS 全屏退出恢复监听（元素复用时靠 dataset 去重）
+  watchVideoFullscreenExit(videoEl);
   const ios = isIOSDevice();
   // 防止 iOS 自动弹原生全屏而中断播放；三处属性都设，兼容老 WebView
   videoEl.playsInline = true;
@@ -1556,6 +1641,8 @@ function bindPureVideoAutoplay(videoEl, { loop = false, unmuteOnStart = false, f
 // 复用同一个元素则视频从准备阶段一路播下来，倒计时结束只是取消循环 + 回到开头。
 function handoffPrepareVideoToRun(videoEl, { fromGesture = false, onEnded = null } = {}) {
   if (!videoEl) return false;
+  // v1.66（问题223）：准备阶段可能未走过 bind，这里补挂一次全屏退出监听
+  watchVideoFullscreenExit(videoEl);
   try {
     videoEl.loop = false;
     // 正式跟练从头开始（同一元素内 seek，不会中断 iOS 播放）
@@ -3670,6 +3757,13 @@ function setupRunnerPhase(isFirstStart = false, opts = {}) {
   if (!runner) return;
   const item = currentRunnerItem();
   const exercise = item.exercise;
+  // v1.66（问题224）：iOS 上只要离开 video 阶段（进休息、进下一组准备、训练结束），
+  // 就先退出原生全屏。否则全屏播放器会挡住休息倒计时，且下一组会在同一个全屏里继续播。
+  // 仍在 video 阶段时不动（用户手动点视频进的全屏要保留）。
+  if (isIOSDevice() && runner.phase !== 'video') {
+    const pv = $('runnerVideo');
+    if (pv && isVideoFullscreen(pv)) exitVideoFullscreen(pv);
+  }
   const hasTempo = Array.isArray(exercise.tempoPhases) && exercise.tempoPhases.length > 0;
   const split = isSplitSide(exercise);
   // v1.50：fromPrepareVideo=true 表示从准备阶段原地交接，video 元素不能重建
@@ -5685,7 +5779,9 @@ function bindEvents() {
   // 切后台只暂停；退出页面/返回缓存页时彻底关闭视频声音
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
-      pauseAllVideos();
+      // v1.66（问题223）：iOS 原生全屏退出瞬间系统可能报 hidden，
+      // 此时不要暂停刚恢复内联播放的视频；真正切后台仍照常暂停。
+      if (!(isIOSDevice() && Date.now() - iosVideoFullscreenExitAt < 1200)) pauseAllVideos();
       // 训练进行中切后台：保存快照，便于回来续练
       if (runner && runner.phase !== 'done' && !runner.paused) saveRunnerSnapshot();
     } else {
