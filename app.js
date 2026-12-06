@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.63';
+const APP_VERSION = '1.64';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -14,6 +14,17 @@ const PHASE_COLOR = { exhale: '#ef4444', hold: '#f59e0b', inhale: '#22c55e', oth
 // 节拍配色：呼气/发力=红，保持/停顿=黄，吸气/还原=绿；节拍描述统一用一个字
 const BEAT_COLOR = { e: '#ef4444', h: '#f59e0b', i: '#22c55e' };
 const beat = (label, seconds, tone) => ({ label, seconds, color: BEAT_COLOR[tone], voice: label });
+// v1.64（问题216）：节拍颜色库统一为默认动作的红/黄/绿三色，自建动作只能从这三色里选，
+// 与默认动作色号完全一致；旧数据里不在色库的颜色（如老蓝色）统一归到红色。
+const TEMPO_PALETTE = [
+  { color: BEAT_COLOR.e, label: '红' },
+  { color: BEAT_COLOR.h, label: '黄' },
+  { color: BEAT_COLOR.i, label: '绿' }
+];
+function tempoPaletteColor(raw) {
+  const s = String(raw || '').toLowerCase();
+  return TEMPO_PALETTE.find(p => p.color === s)?.color || TEMPO_PALETTE[0].color;
+}
 
 // ===== 节拍模板：按默认动作分类，描述文字统一单字 =====
 const TEMPO_PRESETS = {
@@ -2519,17 +2530,18 @@ function renderTempoPhaseEditor(phases = []) {
     list.innerHTML = '<div class="empty-state" style="padding:10px">未设置呼吸节拍，训练时将自由完成每组。可从上方选模板或点击下方添加阶段。</div>';
     return;
   }
-  list.innerHTML = phases.map((p, idx) => `
+  list.innerHTML = phases.map((p, idx) => {
+    const color = tempoPaletteColor(p.color);
+    return `
     <div class="tempo-phase-row" data-phase-idx="${idx}">
       <input type="text" class="tp-label" value="${escapeHtml(p.label || '')}" placeholder="如：吸气-向下">
-      <label class="tp-color-wrap" title="自定义该阶段显示颜色">
-        <span class="tp-color-dot" style="background:${/^#[0-9a-f]{6}$/i.test(p.color || '') ? p.color : PHASE_COLOR.other}"></span>
-        <input type="color" class="tp-color" value="${/^#[0-9a-f]{6}$/i.test(p.color || '') ? p.color : PHASE_COLOR.other}">
-      </label>
+      <div class="tp-color-palette" title="节拍颜色（红/黄/绿，与默认动作一致）">
+        ${TEMPO_PALETTE.map(c => `<button type="button" class="tp-color-chip${c.color === color ? ' selected' : ''}" data-tp-color="${c.color}" title="${c.label}" aria-label="${c.label}" style="background:${c.color}"></button>`).join('')}
+      </div>
       <input type="number" class="tp-sec" min="1" max="120" value="${clampInt(p.seconds, 1, 120, 3)}" title="持续秒数">
       <button type="button" class="tempo-del-btn" data-remove-phase="${idx}" title="删除阶段">×</button>
-    </div>
-  `).join('');
+    </div>`;
+  }).join('');
 }
 
 function collectTempoPhasesFromEditor() {
@@ -2537,8 +2549,8 @@ function collectTempoPhasesFromEditor() {
   return rows.map(row => {
     const label = row.querySelector('.tp-label')?.value.trim() || '节拍阶段';
     const seconds = clampInt(row.querySelector('.tp-sec')?.value, 1, 120, 3);
-    const rawColor = row.querySelector('.tp-color')?.value || '';
-    const color = /^#[0-9a-f]{6}$/i.test(rawColor) ? rawColor : PHASE_COLOR.other;
+    const picked = row.querySelector('.tp-color-palette .tp-color-chip.selected')?.dataset.tpColor || '';
+    const color = tempoPaletteColor(picked);
     return { label, seconds, color, voice: label };
   });
 }
@@ -3646,12 +3658,16 @@ function setupRunnerPhase(isFirstStart = false, opts = {}) {
   const split = isSplitSide(exercise);
   // v1.50：fromPrepareVideo=true 表示从准备阶段原地交接，video 元素不能重建
   const fromPrepareVideo = opts.fromPrepareVideo === true;
+  // v1.64（问题218）：同一纯视频动作的多组流转（视频→组间休息→再次准备→视频）
+  // 全程复用同一个 video 元素。iOS 对动态重建的 blob 视频自动播放极不可靠，
+  // 休息/重新准备阶段一旦重建，第 2 组起 prepare 与正式阶段都不会自动播放。
+  const reuseVideo = opts.reuseVideo === true;
 
   // 纯视频跟练：准备倒计时结束后直接进入视频，不播报多余语音，自动播放并尝试全屏
   if (exercise.pureVideo && runner.phase === 'video') {
     runner.tempoIndex = 0;
     runner.completedRepsInSet = 0;
-    const reusableVideo = fromPrepareVideo ? $('runnerVideo') : null;
+    const reusableVideo = (fromPrepareVideo || reuseVideo) ? $('runnerVideo') : null;
     renderRunner({ preserveVideo: Boolean(reusableVideo) });
     const videoEl = $('runnerVideo');
     if (videoEl) {
@@ -3702,7 +3718,7 @@ function setupRunnerPhase(isFirstStart = false, opts = {}) {
       // 逐句播（每句独立入队），避免单条超长文本被安卓系统回收、中途“没声音”
       leadParts.forEach((part, idx) => speak(part, idx === 0, 'key'));
     }
-    renderRunner();
+    renderRunner({ preserveVideo: reuseVideo });
     // v1.47（问题174-1）：准备阶段静音预览播放视频。
     // iOS Safari 对动态插入的 blob 源仅靠 autoplay 属性经常不触发，必须显式 play()；
     // 静音 + playsinline 是 iOS 允许自动播放的前提。准备阶段循环预览，进 video 阶段再取消 loop。
@@ -3710,6 +3726,8 @@ function setupRunnerPhase(isFirstStart = false, opts = {}) {
       // v1.49：准备阶段静音循环预览，统一走 bindPureVideoAutoplay（静音不打断要领播报，不进全屏）
       const pv = $('runnerVideo');
       if (pv) {
+        // v1.64（问题218）：复用的 video 处于 ended 状态时先回到开头，确保循环预览重新开始
+        try { if (pv.ended) pv.currentTime = 0; } catch (_) {}
         // loop 预览、静音（含安卓）、不进全屏；onended 由封装默认置空，不触发任何推进
         bindPureVideoAutoplay(pv, { loop: true, unmuteOnStart: false, fullscreenOnStart: false, forceMuted: true });
       }
@@ -3757,7 +3775,7 @@ function setupRunnerPhase(isFirstStart = false, opts = {}) {
         : '下一动作';
       speak(`本组完成，休息${runner.remaining}秒，接下来是${nextName}。`, true, 'key');
     }
-    renderRunner();
+    renderRunner({ preserveVideo: reuseVideo });
     startCountdownLoop('rest');
   } else if (runner.phase === 'done') {
     renderRunner();
@@ -4146,7 +4164,8 @@ function renderRunner(opts = {}) {
     const title = isSwitch ? '切换休息 · 准备做右侧' : `组间休息 · 下一项：${nextName}`;
     bannerHtml = `<div class="tempo-banner rest-mode"><div class="tempo-phase-title">${escapeHtml(title)}</div><div class="tempo-phase-sub">放松呼吸，倒计时结束自动继续</div></div>`;
   } else if (runner.phase === 'video') {
-    bannerHtml = `<div class="tempo-banner"><div class="tempo-phase-title">纯视频跟练</div><div class="tempo-phase-sub">跟随视频完成动作，结束后自动进入下一项</div></div>`;
+    // v1.64（问题217）：纯视频横幅只留一句操作提示，字号适度放大，蓝色板块尺寸不变
+    bannerHtml = `<div class="tempo-banner"><div class="tempo-phase-title video-tip-title">点击视频即可全屏播放</div></div>`;
   }
 
   // v1.53（问题185）：video 阶段不再渲染大号 ▶ 三角形（那个按不动的假播放按钮）。
@@ -4495,7 +4514,10 @@ function beginRest(target) {
   if (!runner.restKind) runner.restKind = 'set';
   runner.pendingAdvance = target;
   runner.phase = 'rest';
-  setupRunnerPhase(false);
+  // v1.64（问题218）：同一纯视频动作的组间休息保留 video 元素，避免 iOS 重建后第 2 组不自动播
+  const curEx = currentRunnerItem()?.exercise;
+  const reuseVideo = Boolean(curEx?.pureVideo) && target?.index === runner.index;
+  setupRunnerPhase(false, { reuseVideo });
 }
 
 // 休息结束（或手动跳过）后继续：左右切换 → 右侧训练；否则按目标推进
@@ -4513,13 +4535,16 @@ function applyPendingAdvance() {
     return;
   }
   if (target) {
+    const wasPureVideo = Boolean(currentRunnerItem()?.exercise?.pureVideo);
+    const sameVideoAction = wasPureVideo && target.index === runner.index;
     runner.index = target.index;
     runner.setIndex = target.setIndex;
     const nextEx = runner.items[target.index].exercise;
     const prep = clampInt(nextEx.prepSeconds, 0, 30, nextEx.pureVideo ? 10 : 5);
     runner.phase = prep > 0 ? 'prepare' : (nextEx.pureVideo ? 'video' : 'work');
     runner.remaining = prep > 0 ? prep : 0;
-    setupRunnerPhase(false);
+    // v1.64（问题218）：同一纯视频动作进入下一组时，复用休息阶段保留的 video
+    setupRunnerPhase(false, { reuseVideo: sameVideoAction });
   } else {
     advanceRunner();
   }
@@ -4539,23 +4564,21 @@ function advanceRunner() {
   const nextExercise = runner.items[next.index].exercise;
   const isNewAction = next.index !== runner.index;
 
-  // 动作之间也加组间休息（纯视频动作暂不启用统计参数，跳过休息）
-  if (
-    isNewAction &&
-    !currentItem.exercise.pureVideo &&
-    !nextExercise.pureVideo &&
-    currentItem.restSeconds > 0
-  ) {
+  // v1.64（问题219）：动作之间也加组间休息——纯视频动作同样生效。
+  // 旧代码排除了 pureVideo，导致「同一视频动作添加两次、各 1 组」时休息被跳过。
+  if (isNewAction && currentItem.restSeconds > 0) {
     beginRest(next);
     return;
   }
 
+  // v1.64（问题218）：同一纯视频动作无休息直接进下一组时，也复用同一个 video
+  const reuseVideo = Boolean(currentItem.exercise?.pureVideo) && next.index === runner.index;
   runner.index = next.index;
   runner.setIndex = next.setIndex;
   const prep = clampInt(nextExercise.prepSeconds, 0, 30, nextExercise.pureVideo ? 10 : 5);
   runner.phase = prep > 0 ? 'prepare' : (nextExercise.pureVideo ? 'video' : 'work');
   runner.remaining = prep > 0 ? prep : 0;
-  setupRunnerPhase(false);
+  setupRunnerPhase(false, { reuseVideo });
 }
 
 function stopRunnerTimer() {
@@ -5207,11 +5230,13 @@ function bindEvents() {
     renderTempoPhaseEditor(current);
   });
 
-  // 选择颜色时，预览圆点实时变成所选颜色
-  $('tempoPhaseList').addEventListener('input', e => {
-    if (!e.target.classList.contains('tp-color')) return;
-    const dot = e.target.closest('.tp-color-wrap')?.querySelector('.tp-color-dot');
-    if (dot) dot.style.background = e.target.value;
+  // v1.64（问题216）：点色块切换该阶段颜色，限制在默认动作的红/黄/绿三色库内
+  $('tempoPhaseList').addEventListener('click', e => {
+    const chip = e.target.closest('.tp-color-chip');
+    if (!chip) return;
+    const palette = chip.closest('.tp-color-palette');
+    if (!palette) return;
+    palette.querySelectorAll('.tp-color-chip').forEach(b => b.classList.toggle('selected', b === chip));
   });
 
   // 动作详情 Tab 与图表切换
