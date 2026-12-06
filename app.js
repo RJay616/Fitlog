@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.64';
+const APP_VERSION = '1.65';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -1590,21 +1590,37 @@ function handoffPrepareVideoToRun(videoEl, { fromGesture = false, onEnded = null
         }
       }
       enterVideoFullscreen(videoEl);
-    } else {
-      // v1.53（问题183）：自然倒计时结束——安卓与 iOS 分流。
-      // iOS Safari 仍必须静音，否则被直接暂停；安卓 Chrome 在用户点过「开始运动」后
-      // 已具备播放许可，可以保持有声（此前无条件静音，导致安卓全屏后也没声音）。
-      const keepMuted = isIOSDevice();
+    } else if (isIOSDevice()) {
+      // v1.65（问题222）：iOS 自然倒计时结束进入正式视频，改为「有声小窗」播放。
+      // 用户点「开始运动」已是真实手势，页面已解锁音频许可；起势准备阶段同一 video
+      // 一直在静音播放，倒计时结束后在同一元素上取消静音通常可行。不请求全屏
+      // （非手势下全屏会被拒并连带暂停视频，这是早期版本的教训）。
+      // 关键兜底：取消静音被拒 → 立刻降级静音重播，绝不让画面卡死。
       try {
-        videoEl.muted = keepMuted;
-        if (keepMuted) videoEl.setAttribute('muted', '');
-        else videoEl.removeAttribute('muted');
+        videoEl.muted = false;
+        videoEl.removeAttribute('muted');
+        videoEl.volume = voiceSettings.videoVolume ?? 1;
+      } catch (_) {}
+      // 准备阶段视频本就在静音播放，取消静音后 Safari 可能异步暂停；
+      // 无论当前 paused 与否都主动 play() 一次验证有声许可，被拒立即降级静音重播。
+      const p = videoEl.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => {
+          try { videoEl.muted = true; videoEl.setAttribute('muted', ''); } catch (_) {}
+          setTimeout(() => { if (videoEl.isConnected && videoEl.paused) videoEl.play().catch(() => {}); }, 300);
+          setTimeout(() => { if (videoEl.isConnected && videoEl.paused) videoEl.play().catch(() => {}); }, 900);
+        });
+      }
+    } else {
+      // 安卓：沿用原逻辑（用户点过「开始运动」后已具备播放许可，保持有声）
+      try {
+        videoEl.muted = false;
+        videoEl.removeAttribute('muted');
       } catch (_) {}
       if (videoEl.paused) {
         const p = videoEl.play();
         if (p && typeof p.catch === 'function') {
           p.catch(() => {
-            // 有声被拒（部分安卓 WebView）→ 降级静音保画面
             try { videoEl.muted = true; videoEl.setAttribute('muted', ''); } catch (_) {}
             setTimeout(() => { if (videoEl.isConnected && videoEl.paused) videoEl.play().catch(() => {}); }, 300);
             setTimeout(() => { if (videoEl.isConnected && videoEl.paused) videoEl.play().catch(() => {}); }, 900);
@@ -3766,14 +3782,31 @@ function setupRunnerPhase(isFirstStart = false, opts = {}) {
     const isSwitch = runner.restKind === 'switch';
     runner.remaining = isSwitch ? SIDE_SWITCH_SECONDS : clampInt(item.restSeconds, 0, 600, 30);
     playRestStartCue();
-    if (isSwitch) {
-      speak(`左侧完成，休息${SIDE_SWITCH_SECONDS}秒，调整到右侧后继续。`, true, 'key');
+    // v1.65（问题221）：iOS 纯视频播完进休息时，播报不能放在 video 的 ended 媒体事件上下文里——
+    // iOS 会吞掉这次 speechSynthesis，导致「本组完成，休息 X 秒」念不出来。
+    // 处理：先暂停残留视频释放媒体会话，再把播报延后到事件之外；安卓与其他动作维持同步播报。
+    const iosVideoRest = isIOSDevice() && Boolean(exercise.pureVideo);
+    if (iosVideoRest) {
+      const rv = $('runnerVideo');
+      if (rv) { try { if (!rv.paused) rv.pause(); } catch (_) {} }
+    }
+    const announceRest = () => {
+      if (!runner || runner.phase !== 'rest') return;
+      if (isSwitch) {
+        speak(`左侧完成，休息${SIDE_SWITCH_SECONDS}秒，调整到右侧后继续。`, true, 'key');
+      } else {
+        // v1.59（问题204）：休息开始时播报下一个动作的名称（组间休息为同动作下一组，名称一致）
+        const nextName = runner.pendingAdvance
+          ? (runner.items[runner.pendingAdvance.index]?.exercise?.name || '下一动作')
+          : '下一动作';
+        speak(`本组完成，休息${runner.remaining}秒，接下来是${nextName}。`, true, 'key');
+      }
+    };
+    if (iosVideoRest) {
+      cancelSpeech();
+      setTimeout(announceRest, 140);
     } else {
-      // v1.59（问题204）：休息开始时播报下一个动作的名称（组间休息为同动作下一组，名称一致）
-      const nextName = runner.pendingAdvance
-        ? (runner.items[runner.pendingAdvance.index]?.exercise?.name || '下一动作')
-        : '下一动作';
-      speak(`本组完成，休息${runner.remaining}秒，接下来是${nextName}。`, true, 'key');
+      announceRest();
     }
     renderRunner({ preserveVideo: reuseVideo });
     startCountdownLoop('rest');
@@ -4109,6 +4142,23 @@ function renderRunner(opts = {}) {
   const isPureVideo = Boolean(exercise.pureVideo);
   let videoHtml = '';
   if (existingVideo) {
+    // v1.65（问题220）：iOS 跨「不同」纯视频动作复用同一个 video 元素时，必须换成新动作的源；
+    // 同动作多组（问题218）id 相同则不换源，保证连续播放不被 load() 打断。
+    if (isPureVideo && String(existingVideo.dataset.exerciseId || '') !== String(exercise.id || '')) {
+      let nextSrc = '';
+      if (exercise.videoBlob) {
+        if (runnerVideoObjectUrl) URL.revokeObjectURL(runnerVideoObjectUrl);
+        runnerVideoObjectUrl = URL.createObjectURL(exercise.videoBlob);
+        nextSrc = runnerVideoObjectUrl;
+      } else if (exercise.videoUrl) {
+        nextSrc = exercise.videoUrl;
+      }
+      if (nextSrc) {
+        try { existingVideo.src = nextSrc; existingVideo.load(); } catch (_) {}
+      }
+      existingVideo.dataset.exerciseId = String(exercise.id || '');
+      try { existingVideo.currentTime = 0; } catch (_) {}
+    }
     // 保留旧 video：放占位符，innerHTML 之后原样插回（播放状态/缓冲全部保留）
     videoHtml = '<div id="runnerVideoSlot"></div>';
   } else {
@@ -4129,8 +4179,8 @@ function renderRunner(opts = {}) {
     videoHtml = videoSrc
       ? isPureVideo
         // v1.52（问题182）：纯视频不显示原生控件（iOS 非全屏时那个点不动的三角形就是它）
-        ? `<video id="runnerVideo" class="runner-video" src="${escapeHtml(videoSrc)}" autoplay${pureVideoMuted} playsinline webkit-playsinline></video>`
-        : `<video id="runnerVideo" class="runner-video" src="${escapeHtml(videoSrc)}" autoplay loop muted playsinline webkit-playsinline controls></video>`
+        ? `<video id="runnerVideo" class="runner-video" data-exercise-id="${escapeHtml(String(exercise.id || ''))}" src="${escapeHtml(videoSrc)}" autoplay${pureVideoMuted} playsinline webkit-playsinline></video>`
+        : `<video id="runnerVideo" class="runner-video" data-exercise-id="${escapeHtml(String(exercise.id || ''))}" src="${escapeHtml(videoSrc)}" autoplay loop muted playsinline webkit-playsinline controls></video>`
       : '';
   }
 
@@ -4515,8 +4565,13 @@ function beginRest(target) {
   runner.pendingAdvance = target;
   runner.phase = 'rest';
   // v1.64（问题218）：同一纯视频动作的组间休息保留 video 元素，避免 iOS 重建后第 2 组不自动播
+  // v1.65（问题220）：iOS 上「不同纯视频动作之间」的休息同样保留 video 元素——
+  // 旧代码在动作间休息时重建了 video，导致 iOS 上下一个视频的起势准备与正式阶段卡住不播。
   const curEx = currentRunnerItem()?.exercise;
-  const reuseVideo = Boolean(curEx?.pureVideo) && target?.index === runner.index;
+  const nextEx = runner.items[target?.index]?.exercise;
+  const reuseVideo = isIOSDevice()
+    ? Boolean(curEx?.pureVideo && nextEx?.pureVideo)
+    : (Boolean(curEx?.pureVideo) && target?.index === runner.index);
   setupRunnerPhase(false, { reuseVideo });
 }
 
@@ -4536,15 +4591,19 @@ function applyPendingAdvance() {
   }
   if (target) {
     const wasPureVideo = Boolean(currentRunnerItem()?.exercise?.pureVideo);
+    const nextEx = runner.items[target.index].exercise;
     const sameVideoAction = wasPureVideo && target.index === runner.index;
     runner.index = target.index;
     runner.setIndex = target.setIndex;
-    const nextEx = runner.items[target.index].exercise;
     const prep = clampInt(nextEx.prepSeconds, 0, 30, nextEx.pureVideo ? 10 : 5);
     runner.phase = prep > 0 ? 'prepare' : (nextEx.pureVideo ? 'video' : 'work');
     runner.remaining = prep > 0 ? prep : 0;
     // v1.64（问题218）：同一纯视频动作进入下一组时，复用休息阶段保留的 video
-    setupRunnerPhase(false, { reuseVideo: sameVideoAction });
+    // v1.65（问题220）：iOS 上「不同纯视频动作之间」也复用，避免重建导致下一视频卡住
+    const reuseVideo = isIOSDevice()
+      ? (wasPureVideo && Boolean(nextEx?.pureVideo))
+      : sameVideoAction;
+    setupRunnerPhase(false, { reuseVideo });
   } else {
     advanceRunner();
   }
@@ -4572,7 +4631,10 @@ function advanceRunner() {
   }
 
   // v1.64（问题218）：同一纯视频动作无休息直接进下一组时，也复用同一个 video
-  const reuseVideo = Boolean(currentItem.exercise?.pureVideo) && next.index === runner.index;
+  // v1.65（问题220）：iOS 上「不同纯视频动作之间」同样复用，避免重建导致下一视频卡住
+  const reuseVideo = isIOSDevice()
+    ? Boolean(currentItem.exercise?.pureVideo && nextExercise?.pureVideo)
+    : (Boolean(currentItem.exercise?.pureVideo) && next.index === runner.index);
   runner.index = next.index;
   runner.setIndex = next.setIndex;
   const prep = clampInt(nextExercise.prepSeconds, 0, 30, nextExercise.pureVideo ? 10 : 5);
