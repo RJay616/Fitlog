@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.67';
+const APP_VERSION = '1.68';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -317,6 +317,17 @@ let weeklyCopiedFromWeek = null;
 function isoDateLocal(d) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
+// v1.68（问题235）：打卡/训练记录归属哪一天，优先用保存时记下的「打卡当地日期」localDate，
+// 没有该字段的历史数据再回退到按 startedAt 解析。这样跨国旅行时，同一条记录永远算在打卡当天，
+// 不随查看时所在时区漂移。
+function sessionLocalDate(s) {
+  if (!s) return '';
+  if (typeof s.localDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s.localDate)) return s.localDate;
+  try {
+    const d = new Date(s.startedAt);
+    return isNaN(d.getTime()) ? '' : isoDateLocal(d);
+  } catch (_) { return ''; }
+}
 function mondayOfDate(date = new Date()) {
   const d = new Date(date);
   const diff = (d.getDay() + 6) % 7;
@@ -571,10 +582,7 @@ function weeklyCellDoneState(cell, dateStr, slotKey, sessions) {
   if (!cell || (!cell.planId && !cell.text)) return null;
   let daySessions;
   try {
-    daySessions = (sessions || []).filter(s => {
-      const d = isoDateLocal(new Date(s.startedAt));
-      return d === dateStr;
-    });
+    daySessions = (sessions || []).filter(s => sessionLocalDate(s) === dateStr); // v1.68（问题235）：优先 localDate
   } catch (_) { daySessions = []; }
   let done;
   const planIds = weeklyCellPlanIds(cell);
@@ -597,7 +605,7 @@ function weeklyPlanDoneState(planId, dateStr, sessions) {
   let matched = false;
   try {
     matched = (sessions || []).some(s =>
-      s.planId === planId && isoDateLocal(new Date(s.startedAt)) === dateStr);
+      s.planId === planId && sessionLocalDate(s) === dateStr); // v1.68（问题235）：优先 localDate
   } catch (_) { matched = false; }
   if (matched) return 'done';
   const deadline = new Date(`${dateStr}T23:59:59`).getTime();
@@ -2268,7 +2276,12 @@ async function renderHome() {
   const day = (now.getDay() + 6) % 7;
   startOfWeek.setHours(0, 0, 0, 0);
   startOfWeek.setDate(now.getDate() - day);
-  const weekly = sessions.filter(s => new Date(s.startedAt) >= startOfWeek);
+  // v1.68（问题235）：本周次数按归属日期（localDate 优先）判定，跨国不漂移
+  const weeklyStartStr = isoDateLocal(startOfWeek);
+  const weekly = sessions.filter(s => {
+    const d = sessionLocalDate(s);
+    return d ? d >= weeklyStartStr : new Date(s.startedAt) >= startOfWeek;
+  });
   const minutes = weekly.reduce((sum, s) => sum + (Number(s.durationSeconds) || 0), 0);
   $('weekSessions').textContent = weekly.length;
   $('weekMinutes').textContent = Math.round(minutes / 60);
@@ -2512,7 +2525,8 @@ function toggleCheckinFields() {
 async function saveCheckin() {
   const type = $('checkinType').value;
   const stamped = nowIso();
-  const session = { id: makeId(), kind: 'checkin', checkinType: type, startedAt: stamped, endedAt: stamped, exercises: [] };
+  // v1.68（问题235）：同时记下打卡当时的本地日历日，跨国也不漂移
+  const session = { id: makeId(), kind: 'checkin', checkinType: type, startedAt: stamped, localDate: isoDateLocal(new Date()), endedAt: stamped, exercises: [] };
 
   if (type === 'run') {
     const hasImages = draftCheckinImages.length > 0;
@@ -3726,6 +3740,7 @@ async function launchRunner(planId, planName, items) {
       planId,
       planName,
       startedAt: nowIso(),
+      localDate: isoDateLocal(new Date()), // v1.68（问题235）：训练当天本地日期，课表判定优先用
       endedAt: null,
       durationSeconds: 0,
       exercises: []
