@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.66';
+const APP_VERSION = '1.67';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -363,7 +363,15 @@ function normalizeWeeklySchedule(raw) {
 async function getWeeklySchedule() {
   const list = await getAll('meta');
   const found = list.find(m => m.key === WEEKLY_META_KEY);
-  return normalizeWeeklySchedule(found?.value);
+  const schedule = normalizeWeeklySchedule(found?.value);
+  // v1.67（问题227）：当前周不再固定停在首次创建那一周，改为始终跟随真实日期。
+  // mondayOfDate() 每周一变化后自动写回，点「本周」与进入课表都会落到新的一周。
+  const todayMonday = mondayOfDate();
+  if (schedule.currentWeekStart !== todayMonday) {
+    schedule.currentWeekStart = todayMonday;
+    await saveWeeklySchedule(schedule);
+  }
+  return schedule;
 }
 
 async function saveWeeklySchedule(schedule) {
@@ -376,8 +384,8 @@ async function saveWeeklySchedule(schedule) {
 
 async function ensureWeeklyViewWeek() {
   const schedule = await getWeeklySchedule();
-  const current = schedule.currentWeekStart || mondayOfDate();
-  if (!weeklyViewWeekStart) weeklyViewWeekStart = current;
+  const current = mondayOfDate();
+  if (!weeklyViewWeekStart || !/^\d{4}-\d{2}-\d{2}$/.test(weeklyViewWeekStart)) weeklyViewWeekStart = current;
   else if (!schedule.weeks[weeklyViewWeekStart] && weeklyViewWeekStart !== current) weeklyViewWeekStart = current;
   return weeklyViewWeekStart;
 }
@@ -537,7 +545,9 @@ function checkinNameOf(s) {
   return [s.planName, s.checkin && s.checkin.name].filter(Boolean).join(' ');
 }
 const WEEKLY_TEXT_MATCH_RULES = [
-  { words: ['跑'], test: s => s.checkinType === 'run' },
+  // v1.67（问题229）：旧打卡数据可能只有 planName='跑步打卡' 而没有 checkinType，
+  // 原来只认 checkinType==='run' 会漏识别；同时兼容 run/jog 英文写法。
+  { words: ['跑', 'run', 'jog'], test: s => s.checkinType === 'run' || checkinNameOf(s).includes('跑步') },
   { words: ['瑜伽'], test: s => checkinNameOf(s).includes('瑜伽') },
   { words: ['游泳'], test: s => checkinNameOf(s).includes('游泳') },
   { words: ['跳绳'], test: s => checkinNameOf(s).includes('跳绳') },
@@ -546,8 +556,9 @@ const WEEKLY_TEXT_MATCH_RULES = [
 ];
 function weeklyTextMatchRule(text) {
   if (!text) return null;
-  if (WEEKLY_TEXT_VAGUE_WORDS.some(w => text.includes(w))) return null;
-  const rule = WEEKLY_TEXT_MATCH_RULES.find(r => r.words.some(w => text.includes(w)));
+  const lower = String(text).toLowerCase();
+  if (WEEKLY_TEXT_VAGUE_WORDS.some(w => lower.includes(w))) return null;
+  const rule = WEEKLY_TEXT_MATCH_RULES.find(r => r.words.some(w => lower.includes(w)));
   return rule ? rule.test : null;
 }
 
@@ -2145,8 +2156,18 @@ function navigate(page, options = {}) {
     syncSearchClearState('exerciseSearch');
     renderExercises();
   }
-  if (page === 'plans') renderPlans();
-  if (page === 'weekly') renderWeeklyTable();
+  if (page === 'plans') {
+    // v1.67（问题230）：与动作搜索一致，切走再切回清空课程搜索，避免上次条件把课程藏起来
+    if ($('planSearch')) $('planSearch').value = '';
+    syncSearchClearState('planSearch');
+    renderPlans();
+  }
+  if (page === 'weekly') {
+    // v1.67（问题227）：每次进入课表页回到真实当前周，避免停在上次看的历史周
+    weeklyViewWeekStart = null;
+    weeklyCopiedFromWeek = null;
+    renderWeeklyTable();
+  }
   if (page === 'history') renderHistory();
   if (page === 'data') {
     updateStorageStatus();
@@ -2189,9 +2210,13 @@ function initPullRefresh() {
 
   // 对话框内部有自己的滚动容器，绝对不能在这里触发下拉刷新，
   // 否则 touchmove 的 preventDefault 会拦截弹窗内滚动，导致“添加课程滑几下就卡住”
+  // v1.67（问题225）：全屏课表同理——它有自己的滚动容器，下拉刷新的 preventDefault
+  // 会把上下滑动整个拦掉，表现为「课表全屏后划不动」。全屏状态下也排除。
   const insideDialog = e => {
     const t = e.target;
-    return t && typeof t.closest === 'function' && t.closest('dialog');
+    if (!t || typeof t.closest !== 'function') return false;
+    if (t.closest('dialog')) return true;
+    return Boolean(document.fullscreenElement && t.closest('#weeklyFullscreenArea'));
   };
 
   window.addEventListener('touchstart', e => {
@@ -2398,7 +2423,10 @@ function sessionCardHtml(s, moodMap = null) {
     return `<article class="item-card"><div class="session-date">${escapeHtml(dateLabel(s.startedAt))} <span class="tag">打卡</span></div><div class="session-title">${escapeHtml(s.planName || '运动打卡')}</div><div class="session-meta">${meta}</div><div class="session-exercises">${detail}</div>${checkinImagesHtml(s.images)}${moodHtml}${actions}</article>`;
   }
   const names = (s.exercises || []).map(e => e.name).join('、');
-  return `<article class="item-card"><div class="session-date">${escapeHtml(dateLabel(s.startedAt))}</div><div class="session-title">${escapeHtml(s.planName || '自由训练')}</div><div class="session-meta">${Math.round((s.durationSeconds || 0) / 60)} 分钟 · ${(s.exercises || []).length} 个动作</div><div class="session-exercises">${escapeHtml(names || '无动作明细')}</div>${moodHtml}${actions}</article>`;
+  // v1.67（问题232）：做不动了跳过休息的组数，在运动记录卡片上可见
+  const gaveUpCount = (s.exercises || []).reduce((n, e) => n + (e.sets || []).filter(x => x && x.gaveUp).length, 0);
+  const gaveUpHtml = gaveUpCount ? `<div class="session-meta">做不动了跳过休息 ${gaveUpCount} 组</div>` : '';
+  return `<article class="item-card"><div class="session-date">${escapeHtml(dateLabel(s.startedAt))}</div><div class="session-title">${escapeHtml(s.planName || '自由训练')}</div><div class="session-meta">${Math.round((s.durationSeconds || 0) / 60)} 分钟 · ${(s.exercises || []).length} 个动作</div><div class="session-exercises">${escapeHtml(names || '无动作明细')}</div>${gaveUpHtml}${moodHtml}${actions}</article>`;
 }
 
 // 打卡截图的缩略图 HTML（卡片/详情共用），点击放大
@@ -3068,14 +3096,9 @@ async function renderPlans() {
   let plans = sortPlansForDisplay(await getAll('plans'));
   const exercises = await getAll('exercises');
   const map = new Map(exercises.map(e => [e.id, e]));
-  // v1.59（问题202）：课程检索——按课程名或其包含的动作名筛选，不影响排序与置顶
+  // v1.67（问题233）：课程检索只匹配课程标题，不再匹配课程里的动作名
   const q = ($('planSearch')?.value || '').trim().toLowerCase();
-  if (q) {
-    plans = plans.filter(p => {
-      if ((p.name || '').toLowerCase().includes(q)) return true;
-      return (p.items || []).some(i => (map.get(i.exerciseId)?.name || '').toLowerCase().includes(q));
-    });
-  }
+  if (q) plans = plans.filter(p => (p.name || '').toLowerCase().includes(q));
   $('planList').innerHTML = plans.length
     ? plans.map((p, idx) => {
         const minutes = estimatePlanMinutes(p.items || [], map);
@@ -3642,6 +3665,7 @@ async function restoreRunnerFromSnapshot(snap) {
     pendingAdvance: snap.pendingAdvance || null,
     paused: true
   };
+  runner.planCompletedCount = await getPlanCompletedCount(runner.planName);
   return true;
 }
 
@@ -3675,6 +3699,17 @@ async function startPlan(id) {
 }
 
 // 公共：用给定动作项启动训练执行器（课程训练与单动作训练共用）
+// v1.67（问题231）：同名课程累计完成次数（含本次）。只统计训练，不含运动打卡。
+async function getPlanCompletedCount(planName) {
+  try {
+    const name = String(planName || '').trim();
+    if (!name) return 1;
+    const sessions = await getAll('sessions');
+    const done = sessions.filter(s => s.kind !== 'checkin' && (s.planName || '') === name).length;
+    return done + 1;
+  } catch (_) { return 1; }
+}
+
 async function launchRunner(planId, planName, items) {
   videoEnterFromGesture = false;
   const firstEx = items[0].exercise;
@@ -3704,6 +3739,7 @@ async function launchRunner(planId, planName, items) {
     pendingAdvance: null
   };
 
+  runner.planCompletedCount = await getPlanCompletedCount(planName);
   await requestWakeLock();
   $('runnerPlanName').textContent = planName;
   setupRunnerPhase(true);
@@ -4379,7 +4415,11 @@ function renderRunner(opts = {}) {
               : runner.phase === 'rest' ? '休息剩余秒数'
                 : runner.phase === 'done' ? '本次训练已全部完成'
                   : '完成本组后记录实际数据'
-          }</div><div class="runner-number" id="runnerNumber">${numberDisplay}</div>`
+          }</div><div class="runner-number" id="runnerNumber">${numberDisplay}</div>${
+            runner.phase === 'done'
+              ? `<div class="plan-completion-count">本课程共完成 <b>${Math.max(1, Number(runner.planCompletedCount) || 1)}</b> 次</div>`
+              : ''
+          }`
     }` : ''}
     ${workControlsHtml}
     ${workBottomHtml}
@@ -4390,7 +4430,7 @@ function renderRunner(opts = {}) {
         : runner.phase === 'rest'
           ? `<div class="runner-controls"><button class="alt" id="previewRemainingBtn">剩余动作</button><button class="alt" id="skipRestBtn">跳过休息</button><button class="main" id="pauseRestBtn">暂停计时</button></div>`
           : runner.phase === 'done'
-            ? `<div class="runner-controls"><button class="alt" id="finishSessionBtn">保存并结束</button><button class="main" id="finishAndMoodBtn">完成保存并记录状态</button></div>`
+            ? `<div class="runner-controls"><button class="alt" id="finishSessionBtn">保存并结束</button><button class="main" id="finishAndMoodBtn">完成并记录状态。</button></div>`
             : ''
     }
   `;
@@ -4938,14 +4978,20 @@ function csvSerialize(rows, withBom = false) {
 }
 
 function setDetailText(set) {
+  let text;
   if (set.videoNote != null || set.weightMode != null) {
     const parts = [`视频 ${set.durationSeconds ?? 0}秒`, `${set.plannedSets ?? 1}组`, set.weightMode === 'weighted' ? `负重 ${set.weightKg ?? 0}kg` : '自重'];
     if (set.videoNote) parts.push(String(set.videoNote));
-    return `第${set.setNumber}组 ${parts.join(' · ')}`;
+    text = `第${set.setNumber}组 ${parts.join(' · ')}`;
+  } else if (set.leftReps != null) {
+    text = `第${set.setNumber}组 左${set.leftReps}次/右${set.rightReps ?? 0}次`;
+  } else if (set.reps != null) {
+    text = `第${set.setNumber}组 ${set.reps}次`;
+  } else {
+    text = `第${set.setNumber}组 ${set.durationSeconds ?? 0}秒`;
   }
-  if (set.leftReps != null) return `第${set.setNumber}组 左${set.leftReps}次/右${set.rightReps ?? 0}次`;
-  if (set.reps != null) return `第${set.setNumber}组 ${set.reps}次`;
-  return `第${set.setNumber}组 ${set.durationSeconds ?? 0}秒`;
+  // v1.67（问题232）：「做不动了」跳过休息的组，在运动记录里明确标出来
+  return set.gaveUp ? `${text}（做不动了）` : text;
 }
 
 // 返回二维数组：一次训练 + 一个动作 = 一行，各组数据汇总到列里
@@ -5459,8 +5505,9 @@ function bindEvents() {
     await switchWeeklyWeek(addDaysToDate(ws, 7), true);
   });
   $('weeklyTodayBtn').addEventListener('click', async () => {
-    const schedule = await getWeeklySchedule();
-    await switchWeeklyWeek(schedule.currentWeekStart || mondayOfDate());
+    // v1.67（问题226）：原来用库里存的 currentWeekStart，跨周后仍是旧周，点「本周」看似没反应。
+    // 改为按真实日期算本周，并允许创建空周。
+    await switchWeeklyWeek(mondayOfDate(), true);
   });
   $('weeklyHistoryBtn').addEventListener('click', async () => {
     openDialog('weeklyHistoryDialog');

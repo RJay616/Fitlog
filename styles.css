@@ -293,8 +293,11 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
 .give-up-btn{display:block;margin:10px auto 0;border:1px solid #f59e0b;background:#fff7ed;color:#b45309;border-radius:10px;padding:7px 16px;font-size:13px;font-weight:750;cursor:pointer}
 .runner-number{font-size:54px;line-height:1.15;font-weight:850;color:var(--navy);font-variant-numeric:tabular-nums;margin:10px 0}
 .runner-label{font-size:12px;color:var(--muted)}
+/* v1.67（问题231）：完成界面 √ 下方的同名课程累计次数，数字比汉字大 */
+.plan-completion-count{margin:2px 0 0;text-align:center;font-size:13px;color:var(--muted)}
+.plan-completion-count b{font-size:22px;color:var(--navy);font-weight:850;margin:0 3px;font-variant-numeric:tabular-nums}
 .runner-controls{display:flex;justify-content:center;gap:9px;flex-wrap:wrap;margin-top:8px}
-.runner-controls button{border:0;border-radius:12px;padding:11px 15px;font-weight:750;font-size:13px}
+.runner-controls button{border:0;border-radius:12px;padding:13px 15px;font-weight:750;font-size:13px}
 .runner-controls .main{background:var(--blue);color:#fff}
 .runner-controls .alt{background:#e8edf4;color:#40536a}
 .runner-inputs{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;max-width:360px;margin:12px auto;text-align:left}
