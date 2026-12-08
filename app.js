@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.68';
+const APP_VERSION = '1.69';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -585,9 +585,16 @@ function weeklyCellDoneState(cell, dateStr, slotKey, sessions) {
     daySessions = (sessions || []).filter(s => sessionLocalDate(s) === dateStr); // v1.68（问题235）：优先 localDate
   } catch (_) { daySessions = []; }
   let done;
-  const planIds = weeklyCellPlanIds(cell);
-  if (planIds.length) {
-    done = daySessions.some(s => planIds.includes(s.planId));
+  // v1.69（问题236）：只有「固定课程」才按 planId 判定。临时反写课程（autoPlanIds）
+  // 不参与整格判定——否则早上训练反写进「跑步」文字格后，整格勾会被改成只认课程 ID，
+  // 当天的跑步打卡（没有 planId）就再也勾不上了。
+  const fixedIds = weeklyCellFixedPlanIds(cell);
+  const autoIds = weeklyCellAutoPlanIds(cell);
+  if (fixedIds.length) {
+    done = daySessions.some(s => fixedIds.includes(s.planId));
+  } else if (autoIds.length && !cell.text) {
+    // 无文字、只有临时反写课程：仍按反写课程自己的 planId 判定，不误算成「当天有运动就完成」
+    done = daySessions.some(s => autoIds.includes(s.planId));
   } else {
     const textRule = weeklyTextMatchRule(cell.text);
     done = textRule ? daySessions.some(textRule) : daySessions.length > 0;
@@ -3185,7 +3192,11 @@ async function renderWeeklyTable() {
       }).join('');
       const attr = `${d.day}|${slot.key}`;
       // v1.62：只有纯文字格（没有关联课程）才保留整格勾，避免一个勾管一个时段
-      const state = planIds.length ? null : weeklyCellDoneState(cell, dateByDay[d.day], slot.key, sessions);
+      // v1.69（问题236）：临时反写课程不算「关联课程」——纯文字格被反写课程占据后，
+      // 整格勾必须保留，否则当天跑步打卡（无 planId）会既没有整格勾、也没有课程勾。
+      const hasFixedPlan = weeklyCellFixedPlanIds(cell).length > 0;
+      const showCellMark = cell.text && cell.text.trim() ? !hasFixedPlan : !planIds.length;
+      const state = showCellMark ? weeklyCellDoneState(cell, dateByDay[d.day], slot.key, sessions) : null;
       const mark = weeklyMarkHtml(state);
       // v1.52（问题181）：每个时段格都常驻一个「＋」，点它可直接加课程；空格保留「＋ 添加」提示
       const hasContent = Boolean(text || planHtml);
