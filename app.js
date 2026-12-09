@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.69';
+const APP_VERSION = '1.70';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -157,7 +157,13 @@ let toastTimer;
 let deferredInstallPrompt = null;
 let runner = null;
 let timerHandle = null;
+let startDelayHandle = null; // v1.70（问题237/238）：切界面后延迟 1 秒启动的句柄
 let runnerClockTimer = null; // 本次课程累计计时器（含暂停时间）
+// v1.70（问题237/238）：取消「延迟1秒启动」，暂停/退出/推进时调用，避免延迟回调残留
+function cancelStartDelay() {
+  if (startDelayHandle) { clearTimeout(startDelayHandle); startDelayHandle = null; }
+  if (runner) runner.startDelayPending = false;
+}
 // 训练进度快照（同一会话内可恢复）
 const RUNNER_SNAPSHOT_KEY = 'fitlog-runner-snapshot';
 // 会话标记：进程被杀后 sessionStorage 清空，用于判断是「重新打开」还是「同会话刷新」
@@ -595,8 +601,8 @@ function weeklyCellDoneState(cell, dateStr, slotKey, sessions) {
   } else if (autoIds.length && !cell.text) {
     // 无文字、只有临时反写课程：仍按反写课程自己的 planId 判定，不误算成「当天有运动就完成」
     done = daySessions.some(s => autoIds.includes(s.planId));
-  } else {
-    const textRule = weeklyTextMatchRule(cell.text);
+    } else {
+      const textRule = weeklyTextMatchRule(cell.text);
     done = textRule ? daySessions.some(textRule) : daySessions.length > 0;
   }
   if (done) return 'done';
@@ -663,6 +669,21 @@ function typeToUnit(type) {
 }
 function tempoToString(phases) {
   return (phases || []).map(p => `${p.label || ''}${p.seconds || ''}`).join('');
+}
+// v1.70（问题236）：休息绿框显示「即将开始的下一组」次数/节拍，如「12次/组，下3停1上2」。
+// 左右切换休息的 pendingAdvance 指向当前动作，即紧接着的右侧一组，取法一致。
+function restNextSetSummary() {
+  if (!runner) return '';
+  const adv = runner.pendingAdvance;
+  const idx = adv ? adv.index : runner.index;
+  const item = runner.items[idx];
+  if (!item) return '';
+  const ex = item.exercise;
+  const unit = ex && ex.type === 'time' ? '秒' : '次';
+  const target = item.target || (ex && ex.defaultTarget && ex.defaultTarget.target) || '';
+  if (!target) return '';
+  const tempo = tempoToString(ex && ex.tempoPhases);
+  return `${target}${unit}/组${tempo ? '，' + tempo : ''}`;
 }
 function defaultTempoForType(type) {
   if (type === 'time') return [beat('稳', 4, 'h'), beat('吸', 3, 'i'), beat('呼', 3, 'e')];
@@ -3235,6 +3256,104 @@ function isIOSDevice() {
   return /iP(hone|od|ad)/i.test(ua) ||
     (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 }
+
+// ===== v1.70（问题240）：安卓画中画浮窗（节拍/计数画面）+ 语音报数 =====
+// 纯网页无法做系统悬浮窗，用 <video> 的原生画中画承载 canvas 画面：退出 App/切微信后小窗仍在，
+// 报数沿用 speak() 语音队列。iOS Safari 不支持网页画中画，按钮隐藏并给出提示。
+let pipCanvas = null, pipVideo = null, pipStream = null, pipTimer = null;
+function pipSupported() {
+  return !isIOSDevice()
+    && typeof document !== 'undefined'
+    && document.pictureInPictureEnabled === true
+    && typeof HTMLVideoElement !== 'undefined'
+    && typeof HTMLVideoElement.prototype.requestPictureInPicture === 'function';
+}
+function pipPhaseText() {
+  if (!runner) return { kicker: '未训练', name: 'FitLog', num: '—', sub: '' };
+  const item = currentRunnerItem();
+  const ex = item ? item.exercise : null;
+  const kicker = `${runner.index + 1}/${runner.items.length} · 第${runner.setIndex}/${item ? item.sets : '?'}组${isSplitSide(ex) ? (runner.sideStage === 'right' ? ' · 右侧' : ' · 左侧') : ''}`;
+  const name = ex ? ex.name : '';
+  let num = '', sub = '';
+  if (runner.phase === 'work') {
+    if (Array.isArray(ex?.tempoPhases) && ex.tempoPhases.length) {
+      const p = ex.tempoPhases[runner.tempoIndex] || ex.tempoPhases[0];
+      num = p?.label || '动';
+      sub = `${runner.completedRepsInSet} 次`;
+    } else if (ex?.type === 'time') {
+      num = String(getTimedRemaining());
+      sub = '秒';
+    } else {
+      num = String(runner.completedRepsInSet || 0);
+      sub = '次';
+    }
+  } else if (runner.phase === 'rest') {
+    num = String(runner.remaining);
+    sub = runner.restKind === 'switch' ? '切换休息' : '休息';
+  } else if (runner.phase === 'prepare') {
+    num = String(runner.remaining);
+    sub = '起势准备';
+  } else if (runner.phase === 'done') {
+    num = '✓';
+    sub = '已完成';
+  }
+  return { kicker, name, num, sub };
+}
+function drawPipFrame() {
+  if (!pipCanvas) return;
+  const ctx = pipCanvas.getContext('2d');
+  const W = pipCanvas.width, H = pipCanvas.height;
+  const d = pipPhaseText();
+  ctx.fillStyle = '#0f766e'; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.font = 'bold 20px sans-serif'; ctx.textAlign = 'center';
+  ctx.fillText(d.kicker, W / 2, 34);
+  ctx.fillStyle = '#ffffff'; ctx.font = 'bold 30px sans-serif';
+  ctx.fillText(d.name.length > 10 ? d.name.slice(0, 10) + '…' : d.name, W / 2, 74);
+  ctx.fillStyle = '#ffffff'; ctx.font = 'bold 86px sans-serif';
+  ctx.fillText(String(d.num), W / 2, 168);
+  ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.font = 'bold 22px sans-serif';
+  ctx.fillText(d.sub, W / 2, 200);
+}
+async function openTrainingPip() {
+  if (!runner) { showToast('请先开始训练'); return; }
+  if (!pipSupported()) { showToast('此设备不支持网页画中画，语音报数仍正常'); return; }
+  try {
+    if (pipVideo && document.pictureInPictureElement === pipVideo) {
+      await document.exitPictureInPicture();
+      return;
+    }
+    if (!pipCanvas) {
+      pipCanvas = document.createElement('canvas');
+      pipCanvas.width = 360; pipCanvas.height = 220;
+    }
+    drawPipFrame();
+    pipStream = pipCanvas.captureStream(10);
+    pipVideo = document.createElement('video');
+    pipVideo.srcObject = pipStream;
+    pipVideo.muted = true;
+    pipVideo.playsInline = true;
+    await pipVideo.play();
+    await pipVideo.requestPictureInPicture();
+    clearInterval(pipTimer);
+    pipTimer = setInterval(drawPipFrame, 300);
+    pipVideo.addEventListener('leavepictureinpicture', closeTrainingPip, { once: true });
+    showToast('画中画已开启，切到微信也能看画面并听报数');
+  } catch (e) {
+    closeTrainingPip();
+    showToast('画中画开启失败，语音报数仍正常');
+  }
+}
+function closeTrainingPip() {
+  if (pipTimer) { clearInterval(pipTimer); pipTimer = null; }
+  if (pipStream) { pipStream.getTracks().forEach(t => t.stop()); pipStream = null; }
+  if (pipVideo) {
+    try { if (document.pictureInPictureElement === pipVideo) document.exitPictureInPicture(); } catch (_) {}
+    try { pipVideo.pause(); } catch (_) {}
+    pipVideo.srcObject = null;
+    pipVideo = null;
+  }
+  pipCanvas = null;
+}
 function setWeeklyLandscapeClass(on) {
   document.documentElement.classList.toggle('weekly-landscape-mode', !!on);
 }
@@ -3807,6 +3926,10 @@ async function startSingleTraining() {
 function currentRunnerItem() {
   return runner?.items[runner.index];
 }
+// v1.70（问题239）：是否单动作训练（课程训练没有「再练一组」按钮）
+function isSingleTraining() {
+  return Boolean(runner && typeof runner.planId === 'string' && runner.planId.startsWith('single:'));
+}
 
 // 左右两侧分步：左做完→切换休息→右做完→本组结束
 function isSplitSide(exercise) {
@@ -3923,16 +4046,32 @@ function setupRunnerPhase(isFirstStart = false, opts = {}) {
     } else {
       runner.sideStage = null;
     }
+    // v1.70（问题237/238）：是否延迟 1 秒再开始；状态在渲染前置位，渲染函数据此显示「准备」
+    runner.startDelayPending = opts.startDelay === true;
     renderRunner();
     const sideName = split ? (runner.sideStage === 'left' ? '左侧' : '右侧') : '';
-    if (hasTempo) {
-      if (split) speak(`${sideName}，${exercise.name}，第${runner.setIndex}组。`, true, 'key');
-      // 非左右侧：开场与要领已在准备阶段播完，这里直接报数 1、2、3
-      startTempoPhase(0);
+    // v1.70（问题237/238）：真正开始计时/节拍/报数的动作，可被延迟 1 秒执行。
+    const beginWorkTiming = () => {
+      if (!runner || runner.phase !== 'work' || runner.paused) return;
+      if (hasTempo) {
+        if (split) speak(`${sideName}，${exercise.name}，第${runner.setIndex}组。`, true, 'key');
+        // 非左右侧：开场与要领已在准备阶段播完，这里直接报数 1、2、3
+        startTempoPhase(0);
+      } else {
+        // 计时型动作同理：要领已在准备阶段播完，仅左右侧需要提示侧别
+        if (split) speak(`${sideName}，第${runner.setIndex}组，开始计时。`, true, 'key');
+        startPlainTickLoop();
+      }
+    };
+    if (runner.startDelayPending) {
+      startDelayHandle = setTimeout(() => {
+        startDelayHandle = null;
+        if (!runner || runner.phase !== 'work') return;
+        runner.startDelayPending = false;
+        beginWorkTiming();
+      }, 1000);
     } else {
-      // 计时型动作同理：要领已在准备阶段播完，仅左右侧需要提示侧别
-      if (split) speak(`${sideName}，第${runner.setIndex}组，开始计时。`, true, 'key');
-      startPlainTickLoop();
+      beginWorkTiming();
     }
   } else if (runner.phase === 'rest') {
     const isSwitch = runner.restKind === 'switch';
@@ -4224,7 +4363,8 @@ function startCountdownLoop(mode) {
           runner.index = target.index;
           runner.setIndex = target.setIndex;
           runner.phase = 'work';
-          setupRunnerPhase(false);
+          // v1.70（问题238）：左右切换休息结束自动进右侧，延迟 1 秒再开始
+          setupRunnerPhase(false, { startDelay: true });
           return;
         }
         applyPendingAdvance();
@@ -4368,7 +4508,11 @@ function renderRunner(opts = {}) {
       ? (runner.items[runner.pendingAdvance.index]?.exercise.name || '下一动作')
       : '下一组';
     const title = isSwitch ? '切换休息 · 准备做右侧' : `组间休息 · 下一项：${nextName}`;
-    bannerHtml = `<div class="tempo-banner rest-mode"><div class="tempo-phase-title">${escapeHtml(title)}</div><div class="tempo-phase-sub">放松呼吸，倒计时结束自动继续</div></div>`;
+    // v1.70（问题236）：在「放松呼吸」上方加一行下一组的次数/节拍
+    const nextSummary = restNextSetSummary();
+    bannerHtml = `<div class="tempo-banner rest-mode"><div class="tempo-phase-title">${escapeHtml(title)}</div>${
+      nextSummary ? `<div class="tempo-phase-nextset">下一组：${escapeHtml(nextSummary)}</div>` : ''
+    }<div class="tempo-phase-sub">放松呼吸，倒计时结束自动继续</div></div>`;
   } else if (runner.phase === 'video') {
     // v1.64（问题217）：纯视频横幅只留一句操作提示，字号适度放大，蓝色板块尺寸不变
     bannerHtml = `<div class="tempo-banner"><div class="tempo-phase-title video-tip-title">点击视频即可全屏播放</div></div>`;
@@ -4377,9 +4521,11 @@ function renderRunner(opts = {}) {
   // v1.53（问题185）：video 阶段不再渲染大号 ▶ 三角形（那个按不动的假播放按钮）。
   const numberDisplay = runner.phase === 'done'
     ? '✓'
-    : (runner.phase === 'prepare' || runner.phase === 'rest')
-      ? runner.remaining
-      : (exercise.type === 'time' ? getTimedRemaining() : '开始');
+    : (runner.phase === 'work' && runner.startDelayPending)
+      ? '准备' // v1.70（问题237/238）：延迟启动的 1 秒内显示准备
+      : (runner.phase === 'prepare' || runner.phase === 'rest')
+        ? runner.remaining
+        : (exercise.type === 'time' ? getTimedRemaining() : '开始');
 
   const defaultVal = item.target || exercise.defaultTarget?.target || 12;
 
@@ -4398,7 +4544,7 @@ function renderRunner(opts = {}) {
         ${progressHtml}
         <div class="work-countdown-row">
           <button type="button" class="cd-side-btn cd-pause" id="workPauseBtn" title="暂停/继续">⏸</button>
-          <div class="runner-number" id="runnerNumber">${isTimed ? getTimedRemaining() : Math.max(0, runner.tempoSecLeft)}</div>
+          <div class="runner-number" id="runnerNumber">${runner.startDelayPending ? '准备' : (isTimed ? getTimedRemaining() : Math.max(0, runner.tempoSecLeft))}</div>
           <button type="button" class="cd-side-btn cd-stop" id="workStopBtn" title="结束训练">⏹</button>
         </div>
         <button type="button" class="give-up-btn" id="giveUpBtn">做不动了 · 休息</button>
@@ -4454,9 +4600,13 @@ function renderRunner(opts = {}) {
       : runner.phase === 'video'
         ? `<div class="runner-controls"><button class="alt" id="replayVideoBtn">重播视频</button><button class="alt" id="fullscreenVideoBtn">⛶ 全屏</button><button class="main" id="nextVideoBtn">下一个动作</button></div>`
         : runner.phase === 'rest'
-          ? `<div class="runner-controls"><button class="alt" id="previewRemainingBtn">剩余动作</button><button class="alt" id="skipRestBtn">跳过休息</button><button class="main" id="pauseRestBtn">暂停计时</button></div>`
+          ? `<div class="runner-controls"><button class="alt" id="previewRemainingBtn">剩余动作</button><button class="alt" id="skipRestBtn">跳过休息</button><button class="main" id="pauseRestBtn">暂停计时</button>${
+              isSingleTraining() ? '<button class="alt" id="oneMoreSetRestBtn">再练一组</button>' : ''
+            }</div>`
           : runner.phase === 'done'
-            ? `<div class="runner-controls"><button class="alt" id="finishSessionBtn">保存并结束</button><button class="main" id="finishAndMoodBtn">完成并记录状态。</button></div>`
+            ? `<div class="runner-controls"><button class="alt" id="finishSessionBtn">保存并结束</button><button class="main" id="finishAndMoodBtn">完成并记录状态。</button>${
+                isSingleTraining() ? '<button class="alt" id="oneMoreSetDoneBtn">再练一组</button>' : ''
+              }</div>`
             : ''
     }
   `;
@@ -4476,14 +4626,23 @@ function renderRunner(opts = {}) {
     // v1.54（问题190）：休息阶段重播要领也用下一动作，与画面显示一致
     cueBtn.onclick = () => openVolumeDialog(() => speak(displayExercise.cue || displayExercise.notes || displayExercise.name, true, 'key'));
   }
+  // v1.70（问题240）：安卓显示画中画按钮（一次绑定），iOS 隐藏
+  const pipBtn = $('runnerPipBtn');
+  if (pipBtn) {
+    pipBtn.style.display = pipSupported() ? '' : 'none';
+    if (!pipBtn.dataset.bound) {
+      pipBtn.dataset.bound = '1';
+      pipBtn.onclick = openTrainingPip;
+    }
+  }
 
   if (runner.phase === 'prepare') {
     $('skipPrepareBtn').onclick = () => {
       // v1.46：这是真实用户手势，进入视频时可以开声音并自动全屏
       videoEnterFromGesture = true;
       runner.phase = exercise.pureVideo ? 'video' : 'work';
-      // v1.50：同样复用准备阶段的 video，只在真实手势里开声 + 全屏
-      setupRunnerPhase(false, { fromPrepareVideo: exercise.pureVideo === true });
+      // v1.70（问题237）：点「立即开始」切到 work 后延迟 1 秒再报数/计时（纯视频走视频阶段不受影响）
+      setupRunnerPhase(false, { fromPrepareVideo: exercise.pureVideo === true, startDelay: runner.phase === 'work' });
     };
   } else if (runner.phase === 'work') {
     if ($('completeSetBtn')) $('completeSetBtn').onclick = completeSet;
@@ -4540,6 +4699,8 @@ function renderRunner(opts = {}) {
     // v1.52（问题177）：只弹出只读预览，不改动任何计时状态
     if ($('previewRemainingBtn')) $('previewRemainingBtn').onclick = openRemainingPreview;
     $('skipRestBtn').onclick = () => applyPendingAdvance();
+    // v1.70（问题239）：单动作训练组间休息「再练一组」——直接加一组并继续
+    if ($('oneMoreSetRestBtn')) $('oneMoreSetRestBtn').onclick = () => addOneMoreSet(false);
     $('pauseRestBtn').onclick = () => {
       if (timerHandle) {
         stopRunnerTimer();
@@ -4552,6 +4713,8 @@ function renderRunner(opts = {}) {
   } else if (runner.phase === 'done') {
     $('finishSessionBtn').onclick = () => finishSession(false);
     $('finishAndMoodBtn').onclick = () => finishSession(true);
+    // v1.70（问题239）：单动作训练结束界面「再练一组」——弹窗选立即开始或休息 N 秒
+    if ($('oneMoreSetDoneBtn')) $('oneMoreSetDoneBtn').onclick = openOneMoreSetDialog;
   }
 
   // 暂停态：加遮罩提示，避免误以为卡住
@@ -4746,7 +4909,8 @@ function applyPendingAdvance() {
     runner.index = target.index;
     runner.setIndex = target.setIndex;
     runner.phase = 'work';
-    setupRunnerPhase(false);
+    // v1.70（问题238）：跳过左右切换休息后进右侧 work，延迟 1 秒再开始
+    setupRunnerPhase(false, { startDelay: true });
     return;
   }
   if (target) {
@@ -4803,7 +4967,65 @@ function advanceRunner() {
   setupRunnerPhase(false, { reuseVideo });
 }
 
+// v1.70（问题239）：单动作训练「再练一组」——只改本次 runner，不写课程库。
+// 组间休息点：group 数 +1 后按当前 pendingAdvance 继续（下一组即新加的那组）。
+// 结束界面点：弹窗选「立即开始」或「休息 N 秒开始」，由 startExtraSet 处理。
+function addOneMoreSet(fromRest) {
+  if (!isSingleTraining()) return;
+  const item = runner.items[0];
+  if (!item) return;
+  item.sets = (Number(item.sets) || 1) + 1;
+  if (fromRest) {
+    // 休息阶段：把 pendingAdvance 指向新增的这一组，跳过剩余休息直接进入
+    runner.pendingAdvance = { index: 0, setIndex: item.sets };
+    runner.restKind = null;
+    applyPendingAdvance();
+  } else {
+    startExtraSet(0);
+  }
+}
+
+// 结束界面选「立即开始」或「休息 N 秒后开始」后真正进入新增的一组。
+function startExtraSet(waitSeconds) {
+  if (!isSingleTraining()) return;
+  const item = runner.items[0];
+  const ex = item.exercise;
+  runner.setIndex = item.sets; // 新增的这一组
+  const prep = clampInt(ex.prepSeconds, 0, 30, ex.pureVideo ? 10 : 5);
+  const wait = Math.max(0, Math.round(Number(waitSeconds) || 0));
+  if (wait > 0) {
+    runner.restKind = 'set';
+    runner.pendingAdvance = { index: 0, setIndex: item.sets };
+    runner.phase = 'rest';
+    runner.remaining = wait;
+    setupRunnerPhase(false);
+  } else {
+    runner.pendingAdvance = null;
+    runner.restKind = null;
+    runner.phase = prep > 0 ? 'prepare' : (ex.pureVideo ? 'video' : 'work');
+    runner.remaining = prep > 0 ? prep : 0;
+    setupRunnerPhase(false);
+  }
+}
+
+// 结束界面「再练一组」弹窗：手动填休息秒数，0/空=立即开始。
+function openOneMoreSetDialog() {
+  if (!isSingleTraining()) return;
+  const input = $('oneMoreRestSec');
+  if (input) input.value = '30';
+  const startBtn = $('oneMoreStartBtn');
+  if (startBtn) {
+    startBtn.onclick = () => {
+      const sec = $('oneMoreRestSec') ? $('oneMoreRestSec').value : 0;
+      closeDialog('oneMoreSetDialog');
+      startExtraSet(sec);
+    };
+  }
+  openDialog('oneMoreSetDialog');
+}
+
 function stopRunnerTimer() {
+  cancelStartDelay(); // v1.70（问题237/238）：延迟句柄与计时器一起清理
   if (timerHandle) {
     clearInterval(timerHandle);
     timerHandle = null;
@@ -4818,6 +5040,7 @@ async function finishSession(openMood = false) {
   clearRunnerSnapshot();
   hideResumeFloat();
   stopAllVideos();
+  closeTrainingPip(); // v1.70（问题240）：训练结束关闭画中画
   cancelSpeech();
   await releaseWakeLock();
   const ended = Date.now();
@@ -4862,6 +5085,7 @@ function closeRunner() {
   if (video && typeof video.pause === 'function') video.pause();
   saveRunnerSnapshot();
   stopAllVideos();
+  closeTrainingPip(); // v1.70（问题240）：退出训练关闭画中画
   cancelSpeech();
   releaseWakeLock();
   runner = null;
