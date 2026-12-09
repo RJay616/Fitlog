@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.70';
+const APP_VERSION = '1.71';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -683,7 +683,8 @@ function restNextSetSummary() {
   const target = item.target || (ex && ex.defaultTarget && ex.defaultTarget.target) || '';
   if (!target) return '';
   const tempo = tempoToString(ex && ex.tempoPhases);
-  return `${target}${unit}/组${tempo ? '，' + tempo : ''}`;
+  // v1.71（需求240）：分隔符由「，」改为「·」，直接显示「12次/组·下3停1撑1」
+  return `${target}${unit}/组${tempo ? '·' + tempo : ''}`;
 }
 function defaultTempoForType(type) {
   if (type === 'time') return [beat('稳', 4, 'h'), beat('吸', 3, 'i'), beat('呼', 3, 'e')];
@@ -3926,7 +3927,7 @@ async function startSingleTraining() {
 function currentRunnerItem() {
   return runner?.items[runner.index];
 }
-// v1.70（问题239）：是否单动作训练（课程训练没有「再练一组」按钮）
+// v1.70（问题239）：是否单动作训练（课程训练没有「加练一组」按钮）
 function isSingleTraining() {
   return Boolean(runner && typeof runner.planId === 'string' && runner.planId.startsWith('single:'));
 }
@@ -4509,9 +4510,10 @@ function renderRunner(opts = {}) {
       : '下一组';
     const title = isSwitch ? '切换休息 · 准备做右侧' : `组间休息 · 下一项：${nextName}`;
     // v1.70（问题236）：在「放松呼吸」上方加一行下一组的次数/节拍
+    // v1.71（需求240）：去掉「下一组：」前缀与冒号，直接显示「12次/组·下3停1撑1」
     const nextSummary = restNextSetSummary();
     bannerHtml = `<div class="tempo-banner rest-mode"><div class="tempo-phase-title">${escapeHtml(title)}</div>${
-      nextSummary ? `<div class="tempo-phase-nextset">下一组：${escapeHtml(nextSummary)}</div>` : ''
+      nextSummary ? `<div class="tempo-phase-nextset">${escapeHtml(nextSummary)}</div>` : ''
     }<div class="tempo-phase-sub">放松呼吸，倒计时结束自动继续</div></div>`;
   } else if (runner.phase === 'video') {
     // v1.64（问题217）：纯视频横幅只留一句操作提示，字号适度放大，蓝色板块尺寸不变
@@ -4599,14 +4601,12 @@ function renderRunner(opts = {}) {
       ? `<div class="runner-controls"><button class="alt" id="skipPrepareBtn">立即开始</button></div>`
       : runner.phase === 'video'
         ? `<div class="runner-controls"><button class="alt" id="replayVideoBtn">重播视频</button><button class="alt" id="fullscreenVideoBtn">⛶ 全屏</button><button class="main" id="nextVideoBtn">下一个动作</button></div>`
-        : runner.phase === 'rest'
-          ? `<div class="runner-controls"><button class="alt" id="previewRemainingBtn">剩余动作</button><button class="alt" id="skipRestBtn">跳过休息</button><button class="main" id="pauseRestBtn">暂停计时</button>${
-              isSingleTraining() ? '<button class="alt" id="oneMoreSetRestBtn">再练一组</button>' : ''
-            }</div>`
-          : runner.phase === 'done'
-            ? `<div class="runner-controls"><button class="alt" id="finishSessionBtn">保存并结束</button><button class="main" id="finishAndMoodBtn">完成并记录状态。</button>${
-                isSingleTraining() ? '<button class="alt" id="oneMoreSetDoneBtn">再练一组</button>' : ''
-              }</div>`
+          : runner.phase === 'rest'
+            ? `<div class="runner-controls"><button class="alt" id="previewRemainingBtn">剩余动作</button><button class="alt" id="skipRestBtn">跳过休息</button><button class="main" id="pauseRestBtn">暂停计时</button></div>`
+            : runner.phase === 'done'
+              ? `<div class="runner-controls"><button class="alt" id="finishSessionBtn">保存并结束</button><button class="main" id="finishAndMoodBtn">完成并记录状态</button>${
+                  isSingleTraining() ? '<button class="alt" id="oneMoreSetDoneBtn">加练一组</button>' : ''
+                }</div>`
             : ''
     }
   `;
@@ -4699,8 +4699,6 @@ function renderRunner(opts = {}) {
     // v1.52（问题177）：只弹出只读预览，不改动任何计时状态
     if ($('previewRemainingBtn')) $('previewRemainingBtn').onclick = openRemainingPreview;
     $('skipRestBtn').onclick = () => applyPendingAdvance();
-    // v1.70（问题239）：单动作训练组间休息「再练一组」——直接加一组并继续
-    if ($('oneMoreSetRestBtn')) $('oneMoreSetRestBtn').onclick = () => addOneMoreSet(false);
     $('pauseRestBtn').onclick = () => {
       if (timerHandle) {
         stopRunnerTimer();
@@ -4713,7 +4711,7 @@ function renderRunner(opts = {}) {
   } else if (runner.phase === 'done') {
     $('finishSessionBtn').onclick = () => finishSession(false);
     $('finishAndMoodBtn').onclick = () => finishSession(true);
-    // v1.70（问题239）：单动作训练结束界面「再练一组」——弹窗选立即开始或休息 N 秒
+    // v1.71（需求241/243）：单动作训练结束界面「加练一组」——弹窗选立即开始或休息 N 秒
     if ($('oneMoreSetDoneBtn')) $('oneMoreSetDoneBtn').onclick = openOneMoreSetDialog;
   }
 
@@ -4967,29 +4965,15 @@ function advanceRunner() {
   setupRunnerPhase(false, { reuseVideo });
 }
 
-// v1.70（问题239）：单动作训练「再练一组」——只改本次 runner，不写课程库。
-// 组间休息点：group 数 +1 后按当前 pendingAdvance 继续（下一组即新加的那组）。
-// 结束界面点：弹窗选「立即开始」或「休息 N 秒开始」，由 startExtraSet 处理。
-function addOneMoreSet(fromRest) {
-  if (!isSingleTraining()) return;
-  const item = runner.items[0];
-  if (!item) return;
-  item.sets = (Number(item.sets) || 1) + 1;
-  if (fromRest) {
-    // 休息阶段：把 pendingAdvance 指向新增的这一组，跳过剩余休息直接进入
-    runner.pendingAdvance = { index: 0, setIndex: item.sets };
-    runner.restKind = null;
-    applyPendingAdvance();
-  } else {
-    startExtraSet(0);
-  }
-}
-
-// 结束界面选「立即开始」或「休息 N 秒后开始」后真正进入新增的一组。
+// v1.71（需求241/243）：单动作训练「加练一组」只在结束界面出现（休息界面已移除按钮）。
+// 只改本次 runner，不写课程库；组数在这里 +1，且直接进入新增的最后一组，不会跳组。
 function startExtraSet(waitSeconds) {
   if (!isSingleTraining()) return;
   const item = runner.items[0];
+  if (!item) return;
   const ex = item.exercise;
+  // v1.71（需求241）：先加一组，setIndex 指向这个新增的最后一组（1-based 显示）
+  item.sets = (Number(item.sets) || 1) + 1;
   runner.setIndex = item.sets; // 新增的这一组
   const prep = clampInt(ex.prepSeconds, 0, 30, ex.pureVideo ? 10 : 5);
   const wait = Math.max(0, Math.round(Number(waitSeconds) || 0));
@@ -5008,7 +4992,7 @@ function startExtraSet(waitSeconds) {
   }
 }
 
-// 结束界面「再练一组」弹窗：手动填休息秒数，0/空=立即开始。
+// 结束界面「加练一组」弹窗：手动填休息秒数，0/空=立即开始。
 function openOneMoreSetDialog() {
   if (!isSingleTraining()) return;
   const input = $('oneMoreRestSec');

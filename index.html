@@ -15,7 +15,7 @@
     <div class="brand"><div class="brand-mark">F</div><div><strong>FitLog</strong><small>我的私人运动教练</small></div></div>
     <div class="topbar-actions">
       <button id="helpBtn" class="help-btn" type="button" title="使用说明" aria-label="使用说明">?</button>
-      <span class="version-badge" id="appVersion">v1.70</span>
+      <span class="version-badge" id="appVersion">v1.71</span>
       <button id="installBtn" class="install-btn hidden" type="button">安装</button>
     </div>
   </header>
@@ -198,7 +198,7 @@
       </div>
       <div class="info-card">
         <b>版本信息</b>
-        <p>FitLog <span id="appVersionData">v1.70</span> · PWA · IndexedDB 本地存储</p>
+        <p>FitLog <span id="appVersionData">v1.71</span> · PWA · IndexedDB 本地存储</p>
         <p id="storageStatus">正在检查本地数据库……</p>
         <!-- v1.61：手动检查更新；有新版本下拉或点此即可刷新加载 -->
         <div class="cache-actions"><button id="btnCheckUpdate" class="small-btn">检查更新</button></div>
@@ -517,10 +517,10 @@
     </div>
   </dialog>
 
-  <!-- v1.70（问题239）：单动作训练「再练一组」弹窗 -->
+  <!-- v1.70（问题239）：单动作训练「加练一组」弹窗 -->
   <dialog id="oneMoreSetDialog" class="app-dialog">
     <div class="dialog-head">
-      <h2>再练一组</h2>
+      <h2>加练一组</h2>
       <button type="button" class="icon-btn" data-close="oneMoreSetDialog">×</button>
     </div>
     <p class="dialog-hint">在本动作上临时加练一组，只算本次训练，不会修改课程设置。</p>
@@ -698,10 +698,10 @@
   <!-- 训练执行弹窗 -->
   <dialog id="runnerDialog" class="runner-dialog">
     <div class="runner-top">
+      <button class="icon-btn light pip-btn" id="runnerPipBtn" type="button" title="画中画浮窗" style="display:none">浮</button>
       <span id="runnerPlanName">训练进行中</span>
       <span id="runnerClock" class="runner-clock" title="本次课程累计用时">00:00</span>
       <div class="runner-top-actions">
-        <button class="icon-btn light" id="runnerPipBtn" type="button" title="画中画浮窗" style="display:none">▣</button>
         <button class="icon-btn light" id="runnerCueBtn" type="button" title="重播动作提示">🔊</button>
         <button class="icon-btn light" id="runnerCloseBtn" type="button">×</button>
       </div>

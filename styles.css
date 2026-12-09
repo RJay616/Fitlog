@@ -225,9 +225,11 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
 .runner-top{background:var(--navy);color:#fff;padding:max(12px,env(safe-area-inset-top)) 20px 12px;display:flex;justify-content:space-between;align-items:center;gap:10px;font-weight:800;flex:0 0 auto;position:relative;z-index:2}
 .runner-top>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .runner-top .runner-clock{position:absolute;left:50%;transform:translateX(-50%);z-index:1;flex:0 0 auto;color:#fff;font-size:24px;font-weight:850;letter-spacing:1px;font-variant-numeric:tabular-nums;line-height:1.1;text-shadow:0 1px 2px #0006;white-space:nowrap}
-.runner-top #runnerPlanName{max-width:calc(50% - 78px)}
+.runner-top #runnerPlanName{display:none}
 .runner-top-actions{display:flex;gap:8px;flex:0 0 auto;margin-left:auto}
 .icon-btn.light{background:#35506b;color:#fff;min-width:38px;height:38px;border-radius:10px;font-size:17px;line-height:1}
+/* v1.71（需求244）：浮窗按钮移到原运动名称位置（左上），白底实心标「浮」字 */
+.runner-top .pip-btn{background:#fff;color:#12324f;font-weight:900;font-size:16px;min-width:38px;height:38px;border-radius:10px;flex:0 0 auto}
 .runner-body.is-paused{opacity:.55;filter:grayscale(.3)}
 .runner-paused-mask{position:fixed;inset:60px 0 0;z-index:3;display:flex;align-items:center;justify-content:center;background:#0f172a33;pointer-events:none}
 .rpm-card{background:#fff;border-radius:18px;padding:26px 30px;text-align:center;box-shadow:0 12px 40px #0f172a44;pointer-events:auto;cursor:pointer;user-select:none}
