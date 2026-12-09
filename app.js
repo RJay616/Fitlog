@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.71';
+const APP_VERSION = '1.72';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -4502,7 +4502,11 @@ function renderRunner(opts = {}) {
 
   let bannerHtml = '';
   if (runner.phase === 'prepare') {
-    bannerHtml = `<div class="tempo-banner prep-mode"><div class="tempo-phase-title">调整初始姿势（准备缓冲）</div><div class="tempo-phase-sub">先摆好姿势，倒计时结束后自动开始</div></div>`;
+    // v1.72（需求246）：起势准备黄色横幅在「先摆好姿势…」上方也显示次数/节拍，与休息绿框一致
+    const nextSummary = restNextSetSummary();
+    bannerHtml = `<div class="tempo-banner prep-mode"><div class="tempo-phase-title">调整初始姿势（准备缓冲）</div>${
+      nextSummary ? `<div class="tempo-phase-nextset">${escapeHtml(nextSummary)}</div>` : ''
+    }<div class="tempo-phase-sub">先摆好姿势，倒计时结束后自动开始</div></div>`;
   } else if (runner.phase === 'rest') {
     const isSwitch = runner.restKind === 'switch';
     const nextName = runner.pendingAdvance
