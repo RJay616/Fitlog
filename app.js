@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.73';
+const APP_VERSION = '1.74';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -2146,6 +2146,80 @@ async function seedStretchPlansV152() {
     });
     planNames.add(plan.name);
     added.push(plan.name);
+  }
+  await put('meta', { key: META_KEY, value: { at: nowIso(), added } });
+}
+
+// v1.74：腰背舒缓（睡前/下班后放松）8 个专属动作 + 1 门默认课程。
+// 动作统一带「·腰背」后缀，与动作库已有同名动作完全独立，专属节拍/要领不互相污染；
+// 只播种，不覆盖用户已有同名动作/课程；一次性 meta 标记保证只加一次。
+const BACK_ACTION_PACK_V174 = [
+  { name:'婴儿式·腰背', muscle:'其他', type:'time', sets:1, restSeconds:8, target:60, notes:'臀部坐向脚跟，双手向前伸直，额头贴地，深呼吸放松整个后背。', cue:'随呼吸，放松背', tempoPhases:[beat('稳',5,'h'),beat('吸',3,'i'),beat('呼',4,'e')] },
+  { name:'猫牛式·腰背', muscle:'其他', type:'reps', sets:1, restSeconds:8, target:10, notes:'吸气塌腰抬头，呼气拱背低头；用骨盆带动脊柱逐节活动，动作放慢，幅度温和。', cue:'随呼吸，慢慢来', tempoPhases:[beat('吸',3,'i'),beat('呼',3,'e')] },
+  { name:'仰卧抱膝·腰背', muscle:'腰腹', type:'time', sets:1, restSeconds:8, target:36, notes:'双膝并拢抱向胸口，下背尽量贴地（舒适即可，别硬压），可左右轻轻摇晃。', cue:'下背尽量贴地，别硬压', tempoPhases:[beat('稳',5,'h'),beat('吸',3,'i'),beat('呼',4,'e')] },
+  { name:'死虫式·腰背', muscle:'核心', type:'reps', leftRight:true, sets:2, restSeconds:8, target:8, notes:'腰部自然贴地、手背能感到轻微压力即可，全程正常呼吸；呼气对侧手脚伸直、吸气收回，核心收紧。初学可先只伸手或只伸腿。', cue:'腰自然贴地，正常呼吸', tempoPhases:[beat('伸',3,'i'),beat('收',2,'e')] },
+  { name:'爬床后踢腿·腰背', muscle:'臀部', type:'reps', leftRight:true, sets:2, restSeconds:8, target:10, notes:'腹部贴床、髋在床沿、小腿垂到床外脚踩地；先夹紧臀部再抬腿，抬到腿与身体接近平齐即可（别更高），顶峰停 1 秒后慢慢放下，腹部始终贴床、骨盆不翻。', cue:'腹贴床，夹臀别用腰', tempoPhases:[beat('抬',2,'e'),beat('停',1,'h'),beat('放',2,'i')] },
+  { name:'髋屈肌拉伸·腰背', muscle:'腿部', type:'time', leftRight:true, sets:1, restSeconds:8, target:30, notes:'跪姿弓箭步，一膝跪地、另一脚在前踩实，骨盆向后倾（尾巴骨往下收），感觉前腿大腿根部被拉开即可，别塌腰。', cue:'收髋别塌腰', tempoPhases:[beat('吸',3,'i'),beat('呼',3,'e')] },
+  { name:'快乐婴儿式·腰背', muscle:'其他', type:'time', sets:1, restSeconds:8, target:48, notes:'双腿打开抓脚掌，腰骶尽量贴地（贴不到可在膝下垫枕，别硬压），感受大腿内侧拉伸，可左右轻晃。', cue:'腰骶尽量贴地，别硬压', tempoPhases:[beat('稳',5,'h'),beat('吸',3,'i'),beat('呼',4,'e')] },
+  { name:'腹式呼吸·腰背', muscle:'核心', type:'time', sets:1, restSeconds:0, target:60, notes:'吸气 4 秒肚子鼓起，呼气 6 秒肚子瘪下，盆底和腰部彻底放松，共 6 个循环。', cue:'吸4呼6，慢慢来', tempoPhases:[beat('吸',4,'i'),beat('呼',6,'e')] }
+];
+
+const BACK_PLAN_V174 = { name: '腰背舒缓', items: [
+  { name:'婴儿式·腰背', sets:1, target:60, restSeconds:8 },
+  { name:'猫牛式·腰背', sets:1, target:10, restSeconds:8 },
+  { name:'仰卧抱膝·腰背', sets:1, target:36, restSeconds:8 },
+  { name:'死虫式·腰背', sets:2, target:8, restSeconds:8 },
+  { name:'爬床后踢腿·腰背', sets:2, target:10, restSeconds:8 },
+  { name:'髋屈肌拉伸·腰背', sets:1, target:30, restSeconds:8 },
+  { name:'快乐婴儿式·腰背', sets:1, target:48, restSeconds:8 },
+  { name:'腹式呼吸·腰背', sets:1, target:60, restSeconds:0 }
+] };
+
+function makeBackRecordV174(s) {
+  return {
+    id: makeId(),
+    name: s.name,
+    muscle: s.muscle,
+    type: s.type,
+    leftRight: Boolean(s.leftRight),
+    notes: s.notes,
+    cue: s.cue,
+    prepSeconds: 5,
+    defaultTarget: { sets: s.sets ?? 1, target: s.target, weight: 0, restSeconds: s.restSeconds ?? 8 },
+    tempoPhases: s.tempoPhases,
+    videoUrl: '',
+    videoBlob: null,
+    pureVideo: false,
+    createdAt: nowIso(),
+    builtIn: true
+  };
+}
+
+async function seedBackReliefPlanV174() {
+  const META_KEY = 'back-relief-plan-v174';
+  const metaList = await getAll('meta');
+  if (metaList.find(m => m.key === META_KEY)) return;
+  const exercises = await getAll('exercises');
+  const byName = new Map(exercises.map(e => [e.name, e.id]));
+  for (const s of BACK_ACTION_PACK_V174) {
+    if (byName.has(s.name)) continue;
+    const rec = makeBackRecordV174(s);
+    await put('exercises', rec);
+    byName.set(s.name, rec.id);
+  }
+  const plans = await getAll('plans');
+  const planNames = new Set(plans.map(p => p.name));
+  const added = [];
+  if (!planNames.has(BACK_PLAN_V174.name)) {
+    const items = BACK_PLAN_V174.items.map(i => ({
+      exerciseId: byName.get(i.name),
+      sets: i.sets, target: i.target, restSeconds: i.restSeconds
+    })).filter(i => i.exerciseId);
+    await put('plans', {
+      id: makeId(), name: BACK_PLAN_V174.name, items,
+      builtIn: true, createdAt: nowIso(), updatedAt: nowIso()
+    });
+    added.push(BACK_PLAN_V174.name);
   }
   await put('meta', { key: META_KEY, value: { at: nowIso(), added } });
 }
@@ -6223,6 +6297,7 @@ async function init() {
     await fixBuiltinTempoV147();
     await seedDefaultWarmupPlans();
     await seedStretchPlansV152(); // v1.52（问题178）：3 门 6–7 分钟拉伸课程
+    await seedBackReliefPlanV174(); // v1.74：腰背舒缓（8 个专属动作 + 1 门默认课程）
     await populateCategorySelects();
     await renderHome();
 
