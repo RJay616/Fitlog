@@ -157,6 +157,8 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
 .app-dialog.plan-dialog #selectedPlanItems{max-height:32dvh;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding-right:2px}
 .app-dialog.plan-dialog .choice-list{max-height:34dvh}
 
+/* v1.80（需求272）：修复导入弹窗未打开时也显示的问题——补 :not([open]) 隐藏兜底，与 plan-dialog / runner-dialog 一致 */
+.app-dialog.import-dialog:not([open]){display:none}
 /* v1.79（需求269）：导入课表弹窗的「取消/确认导入」始终固定在底部，无需滚动即可看到 */
 .app-dialog.import-dialog{max-height:92dvh;display:flex;flex-direction:column;overflow:hidden}
 .app-dialog.import-dialog .dialog-head{position:sticky;top:0;z-index:3;background:#fff;padding-bottom:8px;margin-bottom:0;border-bottom:1px solid var(--line)}
