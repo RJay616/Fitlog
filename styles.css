@@ -157,6 +157,14 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
 .app-dialog.plan-dialog #selectedPlanItems{max-height:32dvh;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding-right:2px}
 .app-dialog.plan-dialog .choice-list{max-height:34dvh}
 
+/* v1.79（需求269）：导入课表弹窗的「取消/确认导入」始终固定在底部，无需滚动即可看到 */
+.app-dialog.import-dialog{max-height:92dvh;display:flex;flex-direction:column;overflow:hidden}
+.app-dialog.import-dialog .dialog-head{position:sticky;top:0;z-index:3;background:#fff;padding-bottom:8px;margin-bottom:0;border-bottom:1px solid var(--line)}
+.app-dialog.import-dialog .form-row,.app-dialog.import-dialog .hint,.app-dialog.import-dialog .import-preview{flex:0 0 auto}
+.app-dialog.import-dialog .import-preview{max-height:26dvh;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+.app-dialog.import-dialog .dialog-actions{position:sticky;bottom:0;z-index:3;background:#fff;padding:10px 0 calc(6px + env(safe-area-inset-bottom));margin-top:auto;border-top:1px solid var(--line)}
+.app-dialog.import-dialog .dialog-actions button{flex:1}
+
 /* 历史心情 / 编辑动作：滚动时标题固定在弹窗顶部不动 */
 #moodHistoryDialog .dialog-head,#exerciseDialog .dialog-head{position:sticky;top:-20px;z-index:3;background:#fff;padding:20px 0 10px;margin:-20px 0 6px;box-shadow:0 1px 0 var(--line)}
 
@@ -223,7 +231,9 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
 .tab-btn{border:0;background:transparent;padding:8px;border-radius:9px;font-size:12px;font-weight:700;color:var(--muted)}
 .tab-btn.active{background:#fff;color:var(--navy);box-shadow:0 2px 6px #0f172a12}
 .chart-card{background:#f8fafc;border:1px solid var(--line);border-radius:14px;padding:12px;margin-bottom:10px}
-.chart-header{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;font-size:11px;color:var(--muted)}
+.chart-header{display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px;font-size:11px;color:var(--muted)}
+#weekStatsDialog .chart-header{justify-content:flex-start;flex-wrap:wrap}
+#weekStatsDialog .chart-header .stat-total{margin-left:auto}
 .chart-mode-btns{display:flex;gap:4px}
 .chart-mode-btn{border:1px solid var(--line);background:#fff;border-radius:7px;padding:3px 8px;font-size:10px;color:var(--muted)}
 .chart-mode-btn.active{background:var(--blue);color:#fff;border-color:var(--blue)}
@@ -452,7 +462,6 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
 /* v1.62（问题212-2）：每个课程单独一行，勾紧跟在课程名前 */
 .weekly-plan-entry{display:block;margin-bottom:2px}
 .weekly-plan-entry .weekly-done-mark,.weekly-plan-entry .weekly-missed-mark{margin-right:3px}
-.weekly-edit-cell{border:0;background:transparent;color:#8fa1b5;cursor:pointer;font-size:12px;padding:0 3px}
 /* v1.52（问题181）：时段格常驻加号 + 同格多课程编辑列表 */
 .weekly-add-cell{border:0;background:#eaf6ee;color:#2f7a4d;border-radius:7px;padding:1px 6px;font-size:12px;font-weight:800;cursor:pointer;margin-top:2px}
 .weekly-empty-cell{border:1px dashed #b9c8da;background:transparent;color:#9aabbe;border-radius:7px;padding:6px 4px;font-size:11px;cursor:pointer;width:100%}

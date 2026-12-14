@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.78';
+const APP_VERSION = '1.79';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -1120,7 +1120,40 @@ async function openSessionMoodDialog(sessionId) {
 async function exportMoodNotes() {
   const notes = await getMoodNotes();
   if (!notes.length) { showToast('还没有心情记录可导出'); return; }
-  const rows = [['记录时间', '心情/训练状态记录'], ...notes.map(n => [dateLabel(n.createdAt), n.content])];
+  // v1.79（需求271）：导出按课程分组——课程名 → 该课动作 → 该课心情，一门课接一门课；独立心情放末尾
+  const sessions = await getAll('sessions');
+  const sessionById = new Map(sessions.map(s => [s.id, s]));
+  const rows = [['类别', '名称/内容', '详情']];
+
+  const moodRowsFor = list => list.forEach(n => {
+    rows.push(['心情记录', n.content || '', dateLabel(n.createdAt)]);
+  });
+
+  const sortedSessions = [...sessions].sort((a, b) => new Date(a.startedAt) - new Date(b.startedAt));
+  sortedSessions.forEach(s => {
+    const linked = notes.filter(n => n.sessionId === s.id).sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+    if (!linked.length) return; // 只导出有关联心情的课程
+    const planName = s.planName || (s.kind === 'checkin' ? '运动打卡' : '自由训练');
+    rows.push(['课程', planName, dateLabel(s.startedAt)]);
+    if (s.kind === 'checkin') {
+      const c = s.checkin || {};
+      const detail = s.checkinType === 'run'
+        ? `跑步 ${fmtPlainNum(c.distanceKm)} 公里`
+        : `${fmtPlainNum(c.sets)} 组 × ${fmtPlainNum(c.reps)} 次`;
+      rows.push(['动作', s.checkinType === 'run' ? '跑步打卡' : (c.name || '运动打卡'), detail]);
+    } else {
+      (s.exercises || []).forEach(e => {
+        const setCount = (e.sets || []).length;
+        rows.push(['动作', e.name || '', `${setCount} 组`]);
+      });
+    }
+    moodRowsFor(linked); // 紧跟这门课动作之后的心情
+  });
+
+  // 独立心情（未关联任何训练）
+  const orphan = notes.filter(n => !n.sessionId || !sessionById.has(n.sessionId));
+  moodRowsFor(orphan);
+
   downloadFile(`fitlog-mood-${new Date().toISOString().slice(0, 10)}.csv`, '\uFEFF' + csvSerialize(rows), 'text/csv;charset=utf-8');
   showToast('心情记录CSV已导出到下载文件夹');
 }
@@ -2928,7 +2961,7 @@ function renderTempoPhaseEditor(phases = []) {
       <div class="tp-color-palette" title="节拍颜色（红/黄/绿，与默认动作一致）">
         ${TEMPO_PALETTE.map(c => `<button type="button" class="tp-color-chip${c.color === color ? ' selected' : ''}" data-tp-color="${c.color}" title="${c.label}" aria-label="${c.label}" style="background:${c.color}"></button>`).join('')}
       </div>
-      <span class="stepper tp-sec-stepper"><button type="button" data-step-btn="-0.5" title="减少0.5秒">−</button><input type="number" class="tp-sec" min="0.5" max="120" step="0.5" value="${clampSeconds(p.seconds, 0.5, 120, 3)}" title="持续秒数（可填 0.5）"><button type="button" data-step-btn="0.5" title="增加0.5秒">＋</button></span>
+      <span class="stepper tp-sec-stepper"><button type="button" data-step-btn="-1" title="减少1秒">−</button><input type="number" class="tp-sec" min="0.5" max="120" step="0.5" value="${clampSeconds(p.seconds, 0.5, 120, 3)}" title="持续秒数（加减按整秒，可手动填 0.5）"><button type="button" data-step-btn="1" title="增加1秒">＋</button></span>
       <button type="button" class="tempo-del-btn" data-remove-phase="${idx}" title="删除阶段">×</button>
     </div>`;
   }).join('');
@@ -3234,6 +3267,8 @@ function buildSvgChart(points) {
 let statsMetric = 'time';   // 'time'（分钟） | 'count'（次）
 let statsPeriod = 'day';    // 'day' | 'week' | 'month' | 'year'
 let statsPeriodOffset = 0;  // v1.77（需求4）：周期翻页偏移，0=最近一段，负数=更早的一段
+let weekStatsMetric = 'count'; // v1.79（需求270）：本周快捷统计的指标 'time' | 'count'
+let weekStatsOffset = 0;       // v1.79（需求270）：本周统计周偏移，0=本周，负数=更早的周
 
 // 一条训练记录归属到哪个统计桶（沿用 localDate，跨国不漂移）
 function statBucketKey(dateStr, period) {
@@ -3365,9 +3400,16 @@ async function shiftStatsPeriod(dir) {
 }
 
 async function openWeekStatsDialog(metric) {
-  const mode = metric === 'time' ? 'time' : 'count';
+  if (metric === 'time' || metric === 'count') weekStatsMetric = metric;
+  weekStatsOffset = 0; // 每次从快捷卡片进入回到本周
+  await renderWeekStatsDialog();
+  openDialog('weekStatsDialog');
+}
+
+async function renderWeekStatsDialog() {
+  const mode = weekStatsMetric;
   const sessions = await getAll('sessions');
-  const mon = mondayOfDate(new Date());
+  const mon = addDaysToDate(mondayOfDate(new Date()), weekStatsOffset * 7);
   const names = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
   const buckets = names.map((name, i) => {
     const key = addDaysToDate(mon, i);
@@ -3375,11 +3417,20 @@ async function openWeekStatsDialog(metric) {
   });
   const points = statPointsFrom(sessions, buckets, 'day', mode);
   const unit = mode === 'time' ? '分钟' : '次';
-  $('weekStatsTitle').textContent = mode === 'time' ? '本周运动时长' : '本周训练次数';
-  $('weekStatsChartTitle').textContent = mode === 'time' ? '本周 7 天 · 每天分钟' : '本周 7 天 · 每天次数';
+  const rangeLabel = weekStatsOffset === 0 ? '本周' : (weekStatsOffset === -1 ? '上周' : `${-weekStatsOffset} 周前`);
+  $('weekStatsTitle').textContent = mode === 'time' ? `${rangeLabel}运动时长` : `${rangeLabel}训练次数`;
+  $('weekStatsChartTitle').textContent = `${shortDate(mon)} 起 7 天`;
   $('weekStatsTotal').textContent = `合计 ${points.reduce((sum, p) => sum + p.value, 0)} ${unit}`;
   $('weekStatsChart').innerHTML = buildStatBars(points, unit);
-  openDialog('weekStatsDialog');
+  const nextBtn = document.querySelector('[data-week-stats-nav="next"]');
+  if (nextBtn) nextBtn.disabled = weekStatsOffset >= 0;
+}
+
+// v1.79（需求270）：◀ 上一周 / ▶ 下一周（最多回到本周）
+async function shiftWeekStats(dir) {
+  if (dir === 'prev') weekStatsOffset -= 1;
+  else weekStatsOffset = Math.min(0, weekStatsOffset + 1);
+  await renderWeekStatsDialog();
 }
 
 // 课程管理（含自定义动作加入课程 & 排序）
@@ -3585,14 +3636,16 @@ async function renderWeeklyTable() {
       // v1.69（问题236）：临时反写课程不算「关联课程」——纯文字格被反写课程占据后，
       // 整格勾必须保留，否则当天跑步打卡（无 planId）会既没有整格勾、也没有课程勾。
       const hasFixedPlan = weeklyCellFixedPlanIds(cell).length > 0;
-      const showCellMark = cell.text && cell.text.trim() ? !hasFixedPlan : !planIds.length;
+      // v1.79（需求268）：清空周课表后 cell 为 undefined，必须可选链，否则渲染抛错中断、旧表格不刷新
+      const showCellMark = cell?.text && cell.text.trim() ? !hasFixedPlan : !planIds.length;
       const state = showCellMark ? weeklyCellDoneState(cell, dateByDay[d.day], slot.key, sessions) : null;
       const mark = weeklyMarkHtml(state);
-      // v1.52（问题181）：每个时段格都常驻一个「＋」，点它可直接加课程；空格保留「＋ 添加」提示
+      // v1.52（问题181）：每个时段格都常驻一个「＋」，点它可直接加/编辑课程；空格保留「＋ 添加」提示
+      // v1.79（需求267）：去掉重复的 ✎ 编辑图标，只保留「＋」——两者功能相同，统一走 ＋
       const hasContent = Boolean(text || planHtml);
-      const plusBtn = `<button type="button" class="weekly-add-cell" data-weekly-cell="${escapeHtml(attr)}" title="添加课程">＋</button>`;
+      const plusBtn = `<button type="button" class="weekly-add-cell" data-weekly-cell="${escapeHtml(attr)}" title="添加/编辑课程">＋</button>`;
       const inner = hasContent
-        ? `${text}${planHtml}<button type="button" class="weekly-edit-cell" data-weekly-cell="${escapeHtml(attr)}" title="编辑">✎</button>${plusBtn}`
+        ? `${text}${planHtml}${plusBtn}`
         : `<button type="button" class="weekly-empty-cell" data-weekly-cell="${escapeHtml(attr)}">＋ 添加</button>`;
       return `<td class="weekly-cell">${mark}${inner}</td>`;
     }).join('');
@@ -5658,6 +5711,22 @@ function buildTrainingCsvRows(sessions, body = null, moods = []) {
   const currentWeight = body?.weight ?? '';
   const sorted = [...sessions].sort((a, b) => new Date(a.startedAt) - new Date(b.startedAt));
 
+  // v1.79（需求271）：心情按 sessionId 归到对应课程后面；无关联（独立心情）的留到末尾
+  const moodList = [...moods].sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+  const moodBySession = new Map();
+  const orphanMoods = [];
+  moodList.forEach(m => {
+    if (m.sessionId) {
+      if (!moodBySession.has(m.sessionId)) moodBySession.set(m.sessionId, []);
+      moodBySession.get(m.sessionId).push(m);
+    } else orphanMoods.push(m);
+  });
+  const pushMoodRow = m => rows.push([
+    dateLabel(m.createdAt), '心情记录', '心情/状态', '心情记录',
+    '', '', '', '', '', '', '', m.content || '', '', '', ''
+  ]);
+  const pushMoodsFor = sid => (moodBySession.get(sid) || []).forEach(pushMoodRow);
+
   sorted.forEach(s => {
     const date = dateLabel(s.startedAt);
     const planName = s.planName || (s.kind === 'checkin' ? '运动打卡' : '自由训练');
@@ -5677,6 +5746,7 @@ function buildTrainingCsvRows(sessions, body = null, moods = []) {
         c.height ?? currentHeight, c.weight ?? currentWeight,
         (s.images || []).length ? `截图${s.images.length}张（见同时导出的图片文件）` : ''
       ]);
+      pushMoodsFor(s.id); // v1.79：紧跟本次打卡的心情记录
       return;
     }
 
@@ -5701,15 +5771,11 @@ function buildTrainingCsvRows(sessions, body = null, moods = []) {
         currentHeight, currentWeight, ''
       ]);
     });
+    pushMoodsFor(s.id); // v1.79：紧跟本次课程全部动作之后的心情记录
   });
 
-  // 勾选后才把心情/训练状态记录并入同一张 CSV 表，不动作列留空
-  [...moods].sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt)).forEach(m => {
-    rows.push([
-      dateLabel(m.createdAt), '心情记录', '心情/状态', '心情记录',
-      '', '', '', '', '', '', '', m.content || '', '', '', ''
-    ]);
-  });
+  // 独立心情（未关联某次训练）仍在末尾输出
+  orphanMoods.forEach(pushMoodRow);
   return rows;
 }
 
@@ -6018,6 +6084,9 @@ function bindEvents() {
     if (openBtn) { await openStatsDialog(openBtn.dataset.openStats); return; }
     const weekBtn = e.target.closest('[data-week-stats]');
     if (weekBtn) { await openWeekStatsDialog(weekBtn.dataset.weekStats); return; }
+    // v1.79（需求270）：本周统计的 ◀/▶ 翻页
+    const weekNavBtn = e.target.closest('[data-week-stats-nav]');
+    if (weekNavBtn) { await shiftWeekStats(weekNavBtn.dataset.weekStatsNav); return; }
   });
 
   // v1.75（问题253/254）：所有数字框旁的 ＋/－ 按钮统一处理，支持 0.5 步进
