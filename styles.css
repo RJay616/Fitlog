@@ -113,10 +113,10 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
 .selected-plan-inputs .stepper input,.qc-stepper input{width:auto;min-width:0}
 .shortcut-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:8px 0 12px}
 .shortcut-cell{position:relative;background:#fff;border:1px solid var(--line);border-radius:10px;min-height:42px;display:flex;align-items:center;justify-content:center}
-.shortcut-main{width:100%;height:42px;border:0;background:transparent;font-size:12px;color:#2c4a6b;padding:2px 20px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+/* v1.78（需求265）：去掉右上角 ✎，整格可点即弹选择框；主按钮占满整格 */
+.shortcut-main{width:100%;height:42px;border:0;background:transparent;font-size:12px;color:#2c4a6b;padding:2px 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
 .shortcut-cell.empty .shortcut-main{color:#93a9c2;font-size:16px}
-.shortcut-main:disabled{cursor:default}
-.shortcut-edit{position:absolute;right:2px;top:2px;width:18px;height:18px;border:0;background:transparent;color:#8ca3bd;font-size:11px;line-height:1;cursor:pointer}
+.shortcut-main:active{background:#f2f7fd}
 .shortcut-options{display:flex;flex-wrap:wrap;gap:8px;max-height:50vh;overflow:auto}
 .shortcut-option{border:1px solid var(--line);background:#f5f8fc;color:#2c4a6b;border-radius:8px;padding:8px 11px;font-size:13px;cursor:pointer}
 .tag{display:inline-block;white-space:nowrap;flex-shrink:0;background:#eef3fa;color:#4d6682;border-radius:20px;padding:4px 8px;font-size:10px;margin:0 4px 5px 0}
@@ -452,10 +452,7 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
 /* v1.62（问题212-2）：每个课程单独一行，勾紧跟在课程名前 */
 .weekly-plan-entry{display:block;margin-bottom:2px}
 .weekly-plan-entry .weekly-done-mark,.weekly-plan-entry .weekly-missed-mark{margin-right:3px}
-/* v1.77（需求3）：整格可点编辑，去掉右上角 ✎ */
-.weekly-cell-clickable{cursor:pointer}
-.weekly-cell-clickable:active{background:#f2f7fd}
-.weekly-cell-add-hint{display:inline-block;color:#9aabbe;font-size:11px;cursor:pointer}
+.weekly-edit-cell{border:0;background:transparent;color:#8fa1b5;cursor:pointer;font-size:12px;padding:0 3px}
 /* v1.52（问题181）：时段格常驻加号 + 同格多课程编辑列表 */
 .weekly-add-cell{border:0;background:#eaf6ee;color:#2f7a4d;border-radius:7px;padding:1px 6px;font-size:12px;font-weight:800;cursor:pointer;margin-top:2px}
 .weekly-empty-cell{border:1px dashed #b9c8da;background:transparent;color:#9aabbe;border-radius:7px;padding:6px 4px;font-size:11px;cursor:pointer;width:100%}

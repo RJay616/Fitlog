@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.77';
+const APP_VERSION = '1.78';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -2330,9 +2330,9 @@ async function renderShortcutGrid(kind) {
   wrap.innerHTML = shortcuts[kind].map((id, i) => {
     const target = id ? byId.get(id) : null;
     const label = target ? (target.name || '未命名') : '＋';
+    // v1.78（需求265）：去掉右上角 ✎，整格可点即弹出选择框（原 ✎ 的功能）
     return `<div class="shortcut-cell${target ? '' : ' empty'}">`
-      + `<button type="button" class="shortcut-main" data-shortcut-open="${kind}:${i}" ${target ? '' : 'disabled'} title="${target ? escapeHtml(label) : '点击设置快捷方式'}">${escapeHtml(label)}</button>`
-      + `<button type="button" class="shortcut-edit" data-shortcut-edit="${kind}:${i}" title="设置这个格子">✎</button></div>`;
+      + `<button type="button" class="shortcut-main" data-shortcut-edit="${kind}:${i}" title="点击选择${kind === 'plans' ? '课程' : '动作'}">${escapeHtml(label)}</button></div>`;
   }).join('');
 }
 async function renderShortcutGrids() {
@@ -2366,11 +2366,6 @@ async function clearShortcut() {
   await renderShortcutGrids();
   showToast('已清空该格子');
 }
-function openShortcutTarget(kind, id) {
-  if (kind === 'plans') showPlanDetail(id);
-  else showExerciseDetail(id, 'info', 'primary');
-}
-
 // v1.34：把内置动作里「保持/停顿」节拍的老蓝色改成新黄色，不动用户自建动作
 async function migrateBeatHoldColorV134() {
   const META_KEY = 'beat-hold-color-v134';
@@ -3595,9 +3590,11 @@ async function renderWeeklyTable() {
       const mark = weeklyMarkHtml(state);
       // v1.52（问题181）：每个时段格都常驻一个「＋」，点它可直接加课程；空格保留「＋ 添加」提示
       const hasContent = Boolean(text || planHtml);
-      // v1.77（需求3）：去掉右上角 ✎，整格可点即打开编辑；课程链接按钮仍走「查看课程」
-      const emptyHint = hasContent ? '' : '<span class="weekly-cell-add-hint">＋ 添加</span>';
-      return `<td class="weekly-cell weekly-cell-clickable" data-weekly-cell="${escapeHtml(attr)}">${mark}${text}${planHtml}${emptyHint}</td>`;
+      const plusBtn = `<button type="button" class="weekly-add-cell" data-weekly-cell="${escapeHtml(attr)}" title="添加课程">＋</button>`;
+      const inner = hasContent
+        ? `${text}${planHtml}<button type="button" class="weekly-edit-cell" data-weekly-cell="${escapeHtml(attr)}" title="编辑">✎</button>${plusBtn}`
+        : `<button type="button" class="weekly-empty-cell" data-weekly-cell="${escapeHtml(attr)}">＋ 添加</button>`;
+      return `<td class="weekly-cell">${mark}${inner}</td>`;
     }).join('');
     return `<tr><th class="weekly-row-head">${slot.label}</th>${tds}</tr>`;
   };
@@ -6040,20 +6037,12 @@ function bindEvents() {
     input.value = String(next);
     input.dispatchEvent(new Event('change', { bubbles: true }));
   });
-  // v1.75（问题257/258）：快捷格子事件
+  // v1.75（问题257/258）/ v1.78（需求265）：快捷格子整格可点，点一下直接弹选择框（原 ✎ 的功能）
   document.addEventListener('click', async e => {
     const editBtn = e.target.closest('[data-shortcut-edit]');
     if (editBtn) {
       const [kind, idx] = editBtn.dataset.shortcutEdit.split(':');
       await openShortcutDialog(kind, Number(idx));
-      return;
-    }
-    const openBtn = e.target.closest('[data-shortcut-open]');
-    if (openBtn && !openBtn.disabled) {
-      const [kind, idx] = openBtn.dataset.shortcutOpen.split(':');
-      const shortcuts = await getShortcuts();
-      const id = shortcuts[kind][Number(idx)];
-      if (id) openShortcutTarget(kind, id);
       return;
     }
     const pickBtn = e.target.closest('[data-shortcut-pick]');
@@ -6569,15 +6558,6 @@ function bindEvents() {
   });
 
   document.body.addEventListener('click', async event => {
-    // v1.77（需求3）：点课表格子任意处即编辑（✎ 已去掉）；课程链接按钮优先走「查看课程」
-    const cellTd = event.target.closest('td.weekly-cell-clickable');
-    if (cellTd && !event.target.closest('button')) {
-      const [day, slot] = (cellTd.dataset.weeklyCell || '').split('|');
-      if (WEEK_DAYS.includes(day) && WEEK_SLOTS.some(s => s.key === slot)) {
-        await openWeeklyCellEditor(day, slot);
-        return;
-      }
-    }
     const target = event.target.closest('button');
     if (!target) return;
     if (target.dataset.exerciseDetail) showExerciseDetail(target.dataset.exerciseDetail, 'info', 'primary');
