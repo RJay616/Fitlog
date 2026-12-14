@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.76';
+const APP_VERSION = '1.77';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -3238,6 +3238,7 @@ function buildSvgChart(points) {
 // ===== v1.76（问题250/251）：训练统计柱状图 =====
 let statsMetric = 'time';   // 'time'（分钟） | 'count'（次）
 let statsPeriod = 'day';    // 'day' | 'week' | 'month' | 'year'
+let statsPeriodOffset = 0;  // v1.77（需求4）：周期翻页偏移，0=最近一段，负数=更早的一段
 
 // 一条训练记录归属到哪个统计桶（沿用 localDate，跨国不漂移）
 function statBucketKey(dateStr, period) {
@@ -3249,12 +3250,14 @@ function statBucketKey(dateStr, period) {
   return day.slice(0, 4);
 }
 
-// 生成最近的统计桶（从旧到新）
-function statBucketList(period, count) {
+// 生成统计桶（从旧到新）。v1.77（需求4）：offset 为翻页偏移，0=最近一段，负数=更早的一段。
+function statBucketList(period, count, offset = 0) {
   const now = new Date();
   const list = [];
+  const shift = offset * count; // 每翻一页整体移动 count 个桶
   if (period === 'day') {
     const base = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    base.setDate(base.getDate() + shift);
     for (let i = count - 1; i >= 0; i--) {
       const d = new Date(base);
       d.setDate(d.getDate() - i);
@@ -3262,20 +3265,20 @@ function statBucketList(period, count) {
       list.push({ key, label: String(d.getDate()), full: shortDate(key) });
     }
   } else if (period === 'week') {
-    const mon = mondayOfDate(now);
+    const mon = addDaysToDate(mondayOfDate(now), shift * 7);
     for (let i = count - 1; i >= 0; i--) {
       const key = addDaysToDate(mon, -7 * i);
       list.push({ key, label: shortDate(key), full: `${shortDate(key)}周` });
     }
   } else if (period === 'month') {
     for (let i = count - 1; i >= 0; i--) {
-      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const d = new Date(now.getFullYear(), now.getMonth() - i + shift, 1);
       const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
       list.push({ key, label: `${d.getMonth() + 1}月`, full: `${d.getFullYear()}年${d.getMonth() + 1}月` });
     }
   } else {
     for (let i = count - 1; i >= 0; i--) {
-      const y = now.getFullYear() - i;
+      const y = now.getFullYear() - i + shift;
       list.push({ key: String(y), label: String(y), full: `${y}年` });
     }
   }
@@ -3330,16 +3333,21 @@ const STAT_PERIOD_COUNTS = { day: 14, week: 8, month: 6, year: 6 };
 
 async function openStatsDialog(metric) {
   if (metric === 'time' || metric === 'count') statsMetric = metric;
+  statsPeriodOffset = 0; // v1.77（需求4）：每次打开回到最近一段
   await renderStatsDialog();
   openDialog('statsDialog');
 }
 
 async function renderStatsDialog() {
   const sessions = await getAll('sessions');
-  const buckets = statBucketList(statsPeriod, STAT_PERIOD_COUNTS[statsPeriod]);
+  const count = STAT_PERIOD_COUNTS[statsPeriod];
+  const buckets = statBucketList(statsPeriod, count, statsPeriodOffset);
   const points = statPointsFrom(sessions, buckets, statsPeriod, statsMetric);
   const unit = statsMetric === 'time' ? '分钟' : '次';
-  $('statsChartTitle').textContent = `${statsMetric === 'time' ? '时间' : '次数'}趋势（近 ${points.length} ${STAT_PERIOD_LABELS[statsPeriod]}）`;
+  // v1.77（需求4）：标题带上当前周期范围，「◀ 上一个 / ▶ 下一个」切换
+  const rangeText = points.length ? `${points[0].full} ~ ${points[points.length - 1].full}` : '';
+  const pageText = statsPeriodOffset === 0 ? '' : `（往前 ${-statsPeriodOffset} 页）`;
+  $('statsChartTitle').textContent = `${statsMetric === 'time' ? '时间' : '次数'}趋势 · ${rangeText}${pageText}`;
   const total = points.reduce((sum, p) => sum + p.value, 0);
   $('statsTotal').textContent = `合计 ${total} ${unit}`;
   $('statsChart').innerHTML = buildStatBars(points, unit);
@@ -3349,6 +3357,16 @@ async function renderStatsDialog() {
   document.querySelectorAll('[data-stats-period]').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.statsPeriod === statsPeriod);
   });
+  // 下一页（往更新方向）到最近一段就禁用
+  const nextBtn = document.querySelector('[data-stats-period-nav="next"]');
+  if (nextBtn) nextBtn.disabled = statsPeriodOffset >= 0;
+}
+
+// v1.77（需求4）：◀ 上一个周期（更早）/ ▶ 下一个周期（更新，最多回到最近一段）
+async function shiftStatsPeriod(dir) {
+  if (dir === 'prev') statsPeriodOffset -= 1;
+  else statsPeriodOffset = Math.min(0, statsPeriodOffset + 1);
+  await renderStatsDialog();
 }
 
 async function openWeekStatsDialog(metric) {
@@ -3577,11 +3595,9 @@ async function renderWeeklyTable() {
       const mark = weeklyMarkHtml(state);
       // v1.52（问题181）：每个时段格都常驻一个「＋」，点它可直接加课程；空格保留「＋ 添加」提示
       const hasContent = Boolean(text || planHtml);
-      const plusBtn = `<button type="button" class="weekly-add-cell" data-weekly-cell="${escapeHtml(attr)}" title="添加课程">＋</button>`;
-      const inner = hasContent
-        ? `${text}${planHtml}<button type="button" class="weekly-edit-cell" data-weekly-cell="${escapeHtml(attr)}" title="编辑">✎</button>${plusBtn}`
-        : `<button type="button" class="weekly-empty-cell" data-weekly-cell="${escapeHtml(attr)}">＋ 添加</button>`;
-      return `<td class="weekly-cell">${mark}${inner}</td>`;
+      // v1.77（需求3）：去掉右上角 ✎，整格可点即打开编辑；课程链接按钮仍走「查看课程」
+      const emptyHint = hasContent ? '' : '<span class="weekly-cell-add-hint">＋ 添加</span>';
+      return `<td class="weekly-cell weekly-cell-clickable" data-weekly-cell="${escapeHtml(attr)}">${mark}${text}${planHtml}${emptyHint}</td>`;
     }).join('');
     return `<tr><th class="weekly-row-head">${slot.label}</th>${tds}</tr>`;
   };
@@ -4249,10 +4265,12 @@ async function launchRunner(planId, planName, items) {
 
 // 单动作训练：打开设置弹窗
 let singleTrainExerciseId = null;
+let singleTrainExercise = null; // v1.77（需求5）：缓存当前动作，供参数变化时实时估算
 async function openSingleTrainDialog(id) {
   const ex = (await getAll('exercises')).find(x => x.id === id);
   if (!ex) { showToast('动作不存在'); return; }
   singleTrainExerciseId = id;
+  singleTrainExercise = ex;
   const isTime = ex.type === 'time';
   $('singleTrainTitle').textContent = `${ex.name} · 单动作训练`;
   $('singleTrainHint').textContent = isTime
@@ -4260,10 +4278,26 @@ async function openSingleTrainDialog(id) {
     : '只训练这一个动作，设置好后点「开始训练」。';
   const targetLabel = $('singleTargetLabel');
   if (targetLabel) targetLabel.textContent = isTime ? '每组秒数' : '每组次数';
-  $('singleSets').value = 1;
-  $('singleTarget').value = 12;
-  $('singleRest').value = 40;
+  $('singleSets').value = clampInt(ex.defaultTarget?.sets, 1, 99, 1);
+  $('singleRest').value = clampInt(ex.defaultTarget?.restSeconds, 0, 600, 40);
+  // v1.77（需求5）：默认次数取动作设置，参数一变就实时算预计用时
+  $('singleTarget').value = clampInt(ex.defaultTarget?.target, 1, 9999, isTime ? 30 : 12);
+  updateSingleEstimate(ex);
   openDialog('singleTrainDialog');
+}
+
+// v1.77（需求5）：按当前设置的参数实时估算单动作预计用时（复用课程估算逻辑）
+function updateSingleEstimate(exercise) {
+  const box = $('singleEstimateBox');
+  const out = $('singleEstimate');
+  if (!box || !out) return;
+  if (!exercise) { box.classList.add('hidden'); return; }
+  box.classList.remove('hidden');
+  const sets = clampInt($('singleSets')?.value, 1, 99, 1);
+  const target = clampInt($('singleTarget')?.value, 1, 9999, 12);
+  const rest = clampInt($('singleRest')?.value, 0, 600, 40);
+  const secs = estimatePlanItemSeconds({ sets, target, restSeconds: rest }, exercise);
+  out.textContent = secs > 0 ? Math.max(1, Math.round(secs / 60)) : 0;
 }
 
 // 单动作训练：按设置启动训练
@@ -5978,8 +6012,11 @@ function bindEvents() {
   document.addEventListener('click', async e => {
     const metricBtn = e.target.closest('[data-stats-metric]');
     if (metricBtn) { statsMetric = metricBtn.dataset.statsMetric; await renderStatsDialog(); return; }
+    // v1.77（需求4）：左右三角翻页；切换周期类型时回到最近一段
+    const navBtn = e.target.closest('[data-stats-period-nav]');
+    if (navBtn) { await shiftStatsPeriod(navBtn.dataset.statsPeriodNav); return; }
     const periodBtn = e.target.closest('[data-stats-period]');
-    if (periodBtn) { statsPeriod = periodBtn.dataset.statsPeriod; await renderStatsDialog(); return; }
+    if (periodBtn) { statsPeriod = periodBtn.dataset.statsPeriod; statsPeriodOffset = 0; await renderStatsDialog(); return; }
     const openBtn = e.target.closest('[data-open-stats]');
     if (openBtn) { await openStatsDialog(openBtn.dataset.openStats); return; }
     const weekBtn = e.target.closest('[data-week-stats]');
@@ -6239,6 +6276,14 @@ function bindEvents() {
   });
   $('planForm').addEventListener('submit', savePlan);
   $('startSingleTrainBtn').addEventListener('click', startSingleTraining);
+  // v1.77（需求5）：单动作参数一改就实时重算预计用时（输入与 ＋/－ 步进都覆盖）
+  ['singleSets', 'singleTarget', 'singleRest'].forEach(id => {
+    const el = $(id);
+    if (!el) return;
+    const recalc = () => updateSingleEstimate(singleTrainExercise);
+    el.addEventListener('input', recalc);
+    el.addEventListener('change', recalc); // ＋/－ 步进只派发 change
+  });
   $('previewPlanBtn').addEventListener('click', previewPlanDraft);
   $('previewBackToEditBtn').addEventListener('click', () => closeDialog('planPreviewDialog'));
   $('previewSavePlanBtn').addEventListener('click', savePlan);
@@ -6524,6 +6569,15 @@ function bindEvents() {
   });
 
   document.body.addEventListener('click', async event => {
+    // v1.77（需求3）：点课表格子任意处即编辑（✎ 已去掉）；课程链接按钮优先走「查看课程」
+    const cellTd = event.target.closest('td.weekly-cell-clickable');
+    if (cellTd && !event.target.closest('button')) {
+      const [day, slot] = (cellTd.dataset.weeklyCell || '').split('|');
+      if (WEEK_DAYS.includes(day) && WEEK_SLOTS.some(s => s.key === slot)) {
+        await openWeeklyCellEditor(day, slot);
+        return;
+      }
+    }
     const target = event.target.closest('button');
     if (!target) return;
     if (target.dataset.exerciseDetail) showExerciseDetail(target.dataset.exerciseDetail, 'info', 'primary');
