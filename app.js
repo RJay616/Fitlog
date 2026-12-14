@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.80';
+const APP_VERSION = '1.81';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -2335,6 +2335,123 @@ async function migrateBackActionNamesV176() {
   }
   for (const id of removeIds) await remove('exercises', id);
   await put('meta', { key: BACK_MERGE_META_KEY, value: { at: nowIso(), merged: removeIds.size, renamed: renameIds.size } });
+}
+
+// v1.81（需求273）：久坐舒缓两门课程——「腰背舒缓」（在原课程上改造）与「胸肩颈背舒缓」（新建）。
+// 节拍绑在动作上，故新建带「·舒缓」后缀的专属动作承载本套节拍，不修改任何已有动作、
+// 也不影响引用同名动作的其它课程；一次性 meta 标记保证只播种一次，之后用户可自由改。
+const CALM_META_KEY_V181 = 'soothing-plans-v181';
+const CALM_SUFFIX_V181 = '·舒缓';
+
+const CALM_ACTION_PACK_V181 = [
+  // 腰背舒缓
+  { name:'婴儿式', muscle:'其他', type:'time', sets:1, restSeconds:8, target:45,
+    notes:'臀部坐向脚跟，双手向前伸直，额头贴地，随呼吸放松整个后背。', cue:'随呼吸，放松背',
+    tempoPhases:[beat('稳',5,'h'),beat('吸',4,'i'),beat('呼',6,'e')] },
+  { name:'猫牛式', muscle:'其他', type:'reps', sets:1, restSeconds:8, target:10,
+    notes:'吸气塌腰抬头，呼气拱背低头；用骨盆带动脊柱逐节活动，放慢、幅度温和。', cue:'随呼吸，慢慢来',
+    tempoPhases:[beat('吸',4,'i'),beat('呼',4,'e')] },
+  { name:'仰卧抱膝', muscle:'腰腹', type:'time', sets:1, restSeconds:8, target:40,
+    notes:'双膝并拢抱向胸口，下背舒适贴地即可、别硬压，可左右轻轻摇晃。', cue:'下背贴地，别硬压',
+    tempoPhases:[beat('稳',5,'h'),beat('吸',4,'i'),beat('呼',6,'e')] },
+  { name:'髋屈肌拉伸', muscle:'腿部', type:'time', leftRight:true, sets:1, restSeconds:6, target:30,
+    notes:'跪姿弓箭步，一膝跪地、另一脚在前踩实，骨盆后倾（尾骨下收）拉开大腿根部，别塌腰。', cue:'收髋别塌腰',
+    tempoPhases:[beat('推',4,'e'),beat('停',20,'h'),beat('回',6,'i')] },
+  { name:'快乐婴儿式', muscle:'其他', type:'time', sets:1, restSeconds:8, target:48,
+    notes:'双腿打开抓脚掌，腰骶舒适贴地（贴不到可膝下垫枕），感受大腿内侧拉伸，可左右轻晃。', cue:'腰骶贴地，别硬压',
+    tempoPhases:[beat('稳',5,'h'),beat('吸',4,'i'),beat('呼',6,'e')] },
+  { name:'腹式呼吸', muscle:'核心', type:'time', sets:1, restSeconds:0, target:40,
+    notes:'吸气 4 秒肚子鼓起，呼气 6 秒肚子瘪下，盆底和腰部彻底放松，慢慢来。', cue:'吸4呼6，慢慢来',
+    tempoPhases:[beat('吸',4,'i'),beat('呼',6,'e')] },
+  // 胸肩颈背舒缓
+  { name:'肩颈环绕', muscle:'肩', type:'reps', sets:1, restSeconds:6, target:8,
+    notes:'双肩向后画圈，幅度由小到大，颈部放松不跟随甩动。', cue:'肩往后绕，别耸肩',
+    tempoPhases:[beat('绕',3,'e'),beat('停',2,'h'),beat('收',3,'i')] },
+  { name:'颈部侧拉伸', muscle:'其他', type:'time', leftRight:true, sets:1, restSeconds:6, target:20,
+    notes:'坐直或站直，头缓慢向一侧倾，同侧手轻放头侧辅助，肩保持下沉。', cue:'慢点侧倾，别猛拉',
+    tempoPhases:[beat('倾',4,'e'),beat('停',12,'h'),beat('回',4,'i')] },
+  { name:'肩胸门框拉伸', muscle:'胸', type:'time', leftRight:true, sets:1, restSeconds:6, target:20,
+    notes:'前臂贴门框，肘略高于肩，身体缓慢前转，胸前有拉伸感即可。', cue:'肩下沉，慢慢前转',
+    tempoPhases:[beat('转',4,'e'),beat('停',12,'h'),beat('回',4,'i')] },
+  { name:'俯卧 Y-T-W', muscle:'背', type:'reps', sets:1, restSeconds:8, target:8,
+    notes:'俯身，双臂依次摆成 Y、T、W 形，收紧上背。', cue:'肩胛夹紧，别耸肩',
+    tempoPhases:[beat('展',2,'e'),beat('停',2,'h'),beat('收',3,'i')] },
+  { name:'仰卧脊柱扭转', muscle:'其他', type:'time', leftRight:true, sets:1, restSeconds:6, target:20,
+    notes:'仰卧屈膝，双膝并拢缓慢倒向一侧，肩背贴地，头转向反侧。', cue:'慢倒，肩别抬',
+    tempoPhases:[beat('转',4,'e'),beat('停',12,'h'),beat('回',4,'i')] }
+];
+
+const CALM_PLANS_V181 = [
+  { name:'腰背舒缓', items:[
+    { name:'婴儿式', sets:1, target:45, restSeconds:8 },
+    { name:'猫牛式', sets:1, target:10, restSeconds:8 },
+    { name:'仰卧抱膝', sets:1, target:40, restSeconds:8 },
+    { name:'髋屈肌拉伸', sets:1, target:30, restSeconds:6 },
+    { name:'快乐婴儿式', sets:1, target:48, restSeconds:8 },
+    { name:'腹式呼吸', sets:1, target:40, restSeconds:0 }
+  ] },
+  { name:'胸肩颈背舒缓', items:[
+    { name:'肩颈环绕', sets:1, target:8, restSeconds:6 },
+    { name:'颈部侧拉伸', sets:1, target:20, restSeconds:6 },
+    { name:'肩胸门框拉伸', sets:1, target:20, restSeconds:6 },
+    { name:'俯卧 Y-T-W', sets:1, target:8, restSeconds:8 },
+    { name:'仰卧脊柱扭转', sets:1, target:20, restSeconds:6 }
+  ] }
+];
+
+function makeCalmRecordV181(s) {
+  return {
+    id: makeId(),
+    name: `${s.name}${CALM_SUFFIX_V181}`,
+    muscle: s.muscle,
+    type: s.type,
+    leftRight: Boolean(s.leftRight),
+    notes: s.notes,
+    cue: s.cue,
+    prepSeconds: 5,
+    defaultTarget: { sets: s.sets ?? 1, target: s.target, weight: 0, restSeconds: s.restSeconds ?? 8 },
+    tempoPhases: s.tempoPhases,
+    videoUrl: '',
+    videoBlob: null,
+    pureVideo: false,
+    createdAt: nowIso(),
+    builtIn: true
+  };
+}
+
+async function seedSoothingPlansV181() {
+  const metas = await getAll('meta');
+  if (metas.find(m => m.key === CALM_META_KEY_V181)) return;
+  const exercises = await getAll('exercises');
+  const byName = new Map(exercises.map(e => [e.name, e.id]));
+  for (const s of CALM_ACTION_PACK_V181) {
+    const fullName = `${s.name}${CALM_SUFFIX_V181}`;
+    if (byName.has(fullName)) continue;
+    const rec = makeCalmRecordV181(s);
+    await put('exercises', rec);
+    byName.set(fullName, rec.id);
+  }
+  const plans = await getAll('plans');
+  const planByName = new Map(plans.map(p => [p.name, p]));
+  const added = [];
+  for (const def of CALM_PLANS_V181) {
+    const items = def.items.map(i => {
+      const id = byName.get(`${i.name}${CALM_SUFFIX_V181}`);
+      return id ? { exerciseId: id, sets: i.sets, target: i.target, restSeconds: i.restSeconds } : null;
+    }).filter(Boolean);
+    const existing = planByName.get(def.name);
+    if (existing) {
+      // 腰背舒缓：在原课程上改造 items，保留课程 id/创建时间，课表关联与历史不断链
+      await put('plans', { ...existing, items, builtIn: true, updatedAt: nowIso() });
+    } else {
+      await put('plans', {
+        id: makeId(), name: def.name, items,
+        builtIn: true, createdAt: nowIso(), updatedAt: nowIso()
+      });
+    }
+    added.push(def.name);
+  }
+  await put('meta', { key: CALM_META_KEY_V181, value: { at: nowIso(), added } });
 }
 
 // v1.75（问题257/258）：课程页与动作页各 8 个自定义快捷格子，配置存 meta 并纳入备份
@@ -6768,6 +6885,7 @@ async function init() {
     await seedStretchPlansV152(); // v1.52（问题178）：3 门 6–7 分钟拉伸课程
     await seedBackReliefPlanV174(); // v1.74：腰背舒缓（8 个专属动作 + 1 门默认课程）
     await migrateBackActionNamesV176(); // v1.76（问题256）：整合重复动作，历史记录一并迁移
+    await seedSoothingPlansV181(); // v1.81（需求273）：腰背舒缓（改造）+ 胸肩颈背舒缓（新建），专属节拍动作
     await populateCategorySelects();
     await renderShortcutGrids();
     await renderHome();
