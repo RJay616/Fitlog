@@ -29,6 +29,13 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
 .stat-card{background:#fff;border:1px solid var(--line);border-radius:16px;padding:7px 12px}
 .stat-card span,.stat-card small{display:block;color:var(--muted);font-size:11px}
 .stat-card strong{display:inline-block;font-size:26px;margin:2px 4px 0 0;letter-spacing:-1px;line-height:1}
+.stat-card[data-open-stats],.stat-card[data-week-stats]{cursor:pointer;transition:transform .12s}
+.stat-card[data-open-stats]:active,.stat-card[data-week-stats]:active{transform:scale(.97)}
+.stat-mode-group{display:flex;align-items:center;gap:8px;margin:8px 0}
+.stat-mode-label{font-size:11px;color:var(--muted);min-width:26px}
+.stat-total{font-size:11px;color:var(--muted)}
+.stats-dialog .chart-card{margin-bottom:0}
+.stats-dialog .chart-svg{width:100%;height:auto;display:block}
 
 .section-heading{display:flex;align-items:center;justify-content:space-between;margin:25px 2px 12px}
 #page-home .section-heading{margin:14px 2px 8px}
@@ -92,6 +99,25 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
 .item-top{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}
 .item-card h3{font-size:14px;margin:0 0 5px}
 .item-card p{font-size:11px;line-height:1.6;color:var(--muted);margin:0}
+.plan-action-names{display:flex;flex-wrap:wrap;gap:4px;margin-top:5px}
+.plan-action-chip{display:inline-block;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis;background:#f1f5fa;color:#40566f;border-radius:6px;padding:1px 6px;font-size:11px;line-height:1.6}
+.stepper{display:inline-flex;align-items:center;gap:4px;max-width:100%}
+.stepper input{width:66px;min-width:0;text-align:center}
+.stepper button{flex:0 0 auto;width:26px;height:30px;border:1px solid var(--line);background:#f5f8fc;color:#2c4a6b;border-radius:7px;font-size:15px;line-height:1;cursor:pointer}
+.stepper button:active{background:#e3edfa}
+.tp-sec-stepper input{width:56px}
+.tp-sec-stepper button{width:22px;height:26px;font-size:13px}
+.selected-plan-inputs .stepper,.qc-stepper{display:flex;width:100%}
+.selected-plan-inputs .stepper input,.qc-stepper input{flex:1 1 auto;width:auto;min-width:0}
+.selected-plan-inputs .stepper button,.qc-stepper button{width:22px;height:26px;font-size:13px}
+.shortcut-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:8px 0 12px}
+.shortcut-cell{position:relative;background:#fff;border:1px solid var(--line);border-radius:10px;min-height:42px;display:flex;align-items:center;justify-content:center}
+.shortcut-main{width:100%;height:42px;border:0;background:transparent;font-size:12px;color:#2c4a6b;padding:2px 20px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+.shortcut-cell.empty .shortcut-main{color:#93a9c2;font-size:16px}
+.shortcut-main:disabled{cursor:default}
+.shortcut-edit{position:absolute;right:2px;top:2px;width:18px;height:18px;border:0;background:transparent;color:#8ca3bd;font-size:11px;line-height:1;cursor:pointer}
+.shortcut-options{display:flex;flex-wrap:wrap;gap:8px;max-height:50vh;overflow:auto}
+.shortcut-option{border:1px solid var(--line);background:#f5f8fc;color:#2c4a6b;border-radius:8px;padding:8px 11px;font-size:13px;cursor:pointer}
 .tag{display:inline-block;background:#eef3fa;color:#4d6682;border-radius:20px;padding:4px 8px;font-size:10px;margin:0 4px 5px 0}
 .tag.green{background:#e7f7ef;color:var(--green)}
 .tag.amber{background:#fef3c7;color:var(--amber)}

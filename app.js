@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.74';
+const APP_VERSION = '1.76';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -13,6 +13,13 @@ const DEFAULT_CATEGORIES = ['臀腿', '腰腹', '胸', '背', '肩', '手臂', '
 const PHASE_COLOR = { exhale: '#ef4444', hold: '#f59e0b', inhale: '#22c55e', other: '#3b82f6' };
 // 节拍配色：呼气/发力=红，保持/停顿=黄，吸气/还原=绿；节拍描述统一用一个字
 const BEAT_COLOR = { e: '#ef4444', h: '#f59e0b', i: '#22c55e' };
+// v1.75（问题249）：节拍秒数支持 0.5 步进（开合步等快节奏动作不必被迫用整秒）
+function clampSeconds(raw, min, max, fallback) {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  const stepped = Math.round(n * 2) / 2;
+  return Math.min(max, Math.max(min, stepped));
+}
 const beat = (label, seconds, tone) => ({ label, seconds, color: BEAT_COLOR[tone], voice: label });
 // v1.64（问题216）：节拍颜色库统一为默认动作的红/黄/绿三色，自建动作只能从这三色里选，
 // 与默认动作色号完全一致；旧数据里不在色库的颜色（如老蓝色）统一归到红色。
@@ -2224,6 +2231,146 @@ async function seedBackReliefPlanV174() {
   await put('meta', { key: META_KEY, value: { at: nowIso(), added } });
 }
 
+// v1.76（问题256）：整合 v1.74 的 8 个「·腰背」后缀动作。
+// 有同名原动作的：课程与历史记录改指原动作 ID，删除后缀动作（节拍回退为原动作设置，用户已确认可接受）。
+// 无同名原动作的（仰卧抱膝/爬床后踢腿/快乐婴儿式/腹式呼吸）：不能删，改为去掉后缀的同名动作、保留其专属参数与历史。
+// 用 meta 标记只跑一次；恢复备份后 meta 被清空会自动重跑，幂等。
+const BACK_MERGE_META_KEY = 'back-action-merge-v176';
+const BACK_SUFFIX_V174 = '·腰背';
+async function migrateBackActionNamesV176() {
+  const metas = await getAll('meta');
+  if (metas.find(m => m.key === BACK_MERGE_META_KEY)) return;
+  const exercises = await getAll('exercises');
+  const byName = new Map(exercises.map(e => [e.name, e]));
+  const idMap = new Map();     // 后缀动作 id -> 最终 id
+  const renameIds = new Set(); // 需要去后缀（保留 id）的动作
+  const removeIds = new Set(); // 需要删除的后缀动作
+  for (const ex of exercises) {
+    if (typeof ex.name !== 'string' || !ex.name.endsWith(BACK_SUFFIX_V174)) continue;
+    const baseName = ex.name.slice(0, -BACK_SUFFIX_V174.length);
+    const original = byName.get(baseName);
+    if (original && original.id !== ex.id) {
+      idMap.set(ex.id, original.id);
+      removeIds.add(ex.id);
+    } else if (!original) {
+      idMap.set(ex.id, ex.id);
+      renameIds.add(ex.id);
+    }
+  }
+  if (!idMap.size) {
+    await put('meta', { key: BACK_MERGE_META_KEY, value: { at: nowIso(), merged: 0, renamed: 0 } });
+    return;
+  }
+  // 课程引用：指向最终 ID（腰背舒缓课程保留原参数，只换 exerciseId）
+  for (const plan of await getAll('plans')) {
+    let changed = false;
+    const items = (plan.items || []).map(it => {
+      const finalId = idMap.get(it.exerciseId);
+      if (finalId && finalId !== it.exerciseId) { changed = true; return { ...it, exerciseId: finalId }; }
+      return it;
+    });
+    if (changed) await put('plans', { ...plan, items });
+  }
+  // 训练历史：exerciseId 指向最终 ID，展示名去掉后缀
+  for (const sess of await getAll('sessions')) {
+    let changed = false;
+    const exs = (sess.exercises || []).map(e => {
+      const finalId = idMap.get(e.exerciseId);
+      let next = e;
+      if (finalId && finalId !== e.exerciseId) { changed = true; next = { ...next, exerciseId: finalId }; }
+      if (typeof next.name === 'string' && next.name.endsWith(BACK_SUFFIX_V174)) {
+        changed = true;
+        next = { ...next, name: next.name.slice(0, -BACK_SUFFIX_V174.length) };
+      }
+      return next;
+    });
+    if (changed) await put('sessions', { ...sess, exercises: exs });
+  }
+  // 快捷格子：动作快捷指向最终 ID
+  const shortcuts = await getShortcuts();
+  let scChanged = false;
+  shortcuts.exercises = shortcuts.exercises.map(id => {
+    const finalId = idMap.get(id);
+    if (finalId && finalId !== id) { scChanged = true; return finalId; }
+    return id;
+  });
+  if (scChanged) await saveShortcuts(shortcuts);
+  // 无同名原动作的：去后缀保留；有同名原动作的：删除后缀动作
+  for (const id of renameIds) {
+    const ex = exercises.find(e => e.id === id);
+    if (ex) await put('exercises', { ...ex, name: ex.name.slice(0, -BACK_SUFFIX_V174.length) });
+  }
+  for (const id of removeIds) await remove('exercises', id);
+  await put('meta', { key: BACK_MERGE_META_KEY, value: { at: nowIso(), merged: removeIds.size, renamed: renameIds.size } });
+}
+
+// v1.75（问题257/258）：课程页与动作页各 8 个自定义快捷格子，配置存 meta 并纳入备份
+const SHORTCUT_META_KEY = 'shortcuts-v175';
+const SHORTCUT_SLOTS = 8;
+let shortcutEditing = null;
+
+async function getShortcuts() {
+  const found = (await getAll('meta')).find(m => m.key === SHORTCUT_META_KEY);
+  const raw = found?.value || {};
+  return {
+    plans: Array.from({ length: SHORTCUT_SLOTS }, (_, i) => (Array.isArray(raw.plans) ? (raw.plans[i] || '') : '')),
+    exercises: Array.from({ length: SHORTCUT_SLOTS }, (_, i) => (Array.isArray(raw.exercises) ? (raw.exercises[i] || '') : ''))
+  };
+}
+async function saveShortcuts(value) {
+  await put('meta', { key: SHORTCUT_META_KEY, value });
+}
+async function renderShortcutGrid(kind) {
+  const wrap = $(kind === 'plans' ? 'planShortcutGrid' : 'exerciseShortcutGrid');
+  if (!wrap) return;
+  const [shortcuts, items] = await Promise.all([
+    getShortcuts(), getAll(kind === 'plans' ? 'plans' : 'exercises')
+  ]);
+  const byId = new Map(items.map(x => [x.id, x]));
+  wrap.innerHTML = shortcuts[kind].map((id, i) => {
+    const target = id ? byId.get(id) : null;
+    const label = target ? (target.name || '未命名') : '＋';
+    return `<div class="shortcut-cell${target ? '' : ' empty'}">`
+      + `<button type="button" class="shortcut-main" data-shortcut-open="${kind}:${i}" ${target ? '' : 'disabled'} title="${target ? escapeHtml(label) : '点击设置快捷方式'}">${escapeHtml(label)}</button>`
+      + `<button type="button" class="shortcut-edit" data-shortcut-edit="${kind}:${i}" title="设置这个格子">✎</button></div>`;
+  }).join('');
+}
+async function renderShortcutGrids() {
+  await renderShortcutGrid('plans');
+  await renderShortcutGrid('exercises');
+}
+async function openShortcutDialog(kind, index) {
+  shortcutEditing = { kind, index };
+  const items = await getAll(kind === 'plans' ? 'plans' : 'exercises');
+  $('shortcutDialogTitle').textContent = kind === 'plans' ? '选择课程快捷方式' : '选择动作快捷方式';
+  $('shortcutOptions').innerHTML = items.map(x =>
+    `<button type="button" class="shortcut-option" data-shortcut-pick="${escapeHtml(x.id)}">${escapeHtml(x.name || '未命名')}</button>`
+  ).join('') || '<p class="muted">还没有可选择的课程或动作，请先新建。</p>';
+  openDialog('shortcutDialog');
+}
+async function pickShortcut(id) {
+  if (!shortcutEditing) return;
+  const shortcuts = await getShortcuts();
+  shortcuts[shortcutEditing.kind][shortcutEditing.index] = id;
+  await saveShortcuts(shortcuts);
+  closeDialog('shortcutDialog');
+  await renderShortcutGrids();
+  showToast('快捷方式已设置');
+}
+async function clearShortcut() {
+  if (!shortcutEditing) return;
+  const shortcuts = await getShortcuts();
+  shortcuts[shortcutEditing.kind][shortcutEditing.index] = '';
+  await saveShortcuts(shortcuts);
+  closeDialog('shortcutDialog');
+  await renderShortcutGrids();
+  showToast('已清空该格子');
+}
+function openShortcutTarget(kind, id) {
+  if (kind === 'plans') showPlanDetail(id);
+  else showExerciseDetail(id, 'info', 'primary');
+}
+
 // v1.34：把内置动作里「保持/停顿」节拍的老蓝色改成新黄色，不动用户自建动作
 async function migrateBeatHoldColorV134() {
   const META_KEY = 'beat-hold-color-v134';
@@ -2786,7 +2933,7 @@ function renderTempoPhaseEditor(phases = []) {
       <div class="tp-color-palette" title="节拍颜色（红/黄/绿，与默认动作一致）">
         ${TEMPO_PALETTE.map(c => `<button type="button" class="tp-color-chip${c.color === color ? ' selected' : ''}" data-tp-color="${c.color}" title="${c.label}" aria-label="${c.label}" style="background:${c.color}"></button>`).join('')}
       </div>
-      <input type="number" class="tp-sec" min="1" max="120" value="${clampInt(p.seconds, 1, 120, 3)}" title="持续秒数">
+      <span class="stepper tp-sec-stepper"><button type="button" data-step-btn="-0.5" title="减少0.5秒">−</button><input type="number" class="tp-sec" min="0.5" max="120" step="0.5" value="${clampSeconds(p.seconds, 0.5, 120, 3)}" title="持续秒数（可填 0.5）"><button type="button" data-step-btn="0.5" title="增加0.5秒">＋</button></span>
       <button type="button" class="tempo-del-btn" data-remove-phase="${idx}" title="删除阶段">×</button>
     </div>`;
   }).join('');
@@ -2796,7 +2943,7 @@ function collectTempoPhasesFromEditor() {
   const rows = Array.from($('tempoPhaseList').querySelectorAll('.tempo-phase-row'));
   return rows.map(row => {
     const label = row.querySelector('.tp-label')?.value.trim() || '节拍阶段';
-    const seconds = clampInt(row.querySelector('.tp-sec')?.value, 1, 120, 3);
+    const seconds = clampSeconds(row.querySelector('.tp-sec')?.value, 0.5, 120, 3);
     const picked = row.querySelector('.tp-color-palette .tp-color-chip.selected')?.dataset.tpColor || '';
     const color = tempoPaletteColor(picked);
     return { label, seconds, color, voice: label };
@@ -3088,6 +3235,140 @@ function buildSvgChart(points) {
   </svg>`;
 }
 
+// ===== v1.76（问题250/251）：训练统计柱状图 =====
+let statsMetric = 'time';   // 'time'（分钟） | 'count'（次）
+let statsPeriod = 'day';    // 'day' | 'week' | 'month' | 'year'
+
+// 一条训练记录归属到哪个统计桶（沿用 localDate，跨国不漂移）
+function statBucketKey(dateStr, period) {
+  if (!dateStr || dateStr.length < 10) return '';
+  const day = dateStr.slice(0, 10);
+  if (period === 'day') return day;
+  if (period === 'week') return mondayOfDate(new Date(`${day}T00:00:00`));
+  if (period === 'month') return day.slice(0, 7);
+  return day.slice(0, 4);
+}
+
+// 生成最近的统计桶（从旧到新）
+function statBucketList(period, count) {
+  const now = new Date();
+  const list = [];
+  if (period === 'day') {
+    const base = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    for (let i = count - 1; i >= 0; i--) {
+      const d = new Date(base);
+      d.setDate(d.getDate() - i);
+      const key = isoDateLocal(d);
+      list.push({ key, label: String(d.getDate()), full: shortDate(key) });
+    }
+  } else if (period === 'week') {
+    const mon = mondayOfDate(now);
+    for (let i = count - 1; i >= 0; i--) {
+      const key = addDaysToDate(mon, -7 * i);
+      list.push({ key, label: shortDate(key), full: `${shortDate(key)}周` });
+    }
+  } else if (period === 'month') {
+    for (let i = count - 1; i >= 0; i--) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      list.push({ key, label: `${d.getMonth() + 1}月`, full: `${d.getFullYear()}年${d.getMonth() + 1}月` });
+    }
+  } else {
+    for (let i = count - 1; i >= 0; i--) {
+      const y = now.getFullYear() - i;
+      list.push({ key: String(y), label: String(y), full: `${y}年` });
+    }
+  }
+  return list;
+}
+
+function statPointsFrom(sessions, buckets, period, metric) {
+  const acc = new Map(buckets.map(b => [b.key, { count: 0, seconds: 0 }]));
+  sessions.forEach(s => {
+    const key = statBucketKey(sessionLocalDate(s), period);
+    const cell = acc.get(key);
+    if (!cell) return;
+    cell.count += 1;
+    cell.seconds += Number(s.durationSeconds) || 0;
+  });
+  return buckets.map(b => {
+    const cell = acc.get(b.key);
+    const minutes = Math.round(cell.seconds / 60);
+    return { ...b, count: cell.count, minutes, value: metric === 'time' ? minutes : cell.count };
+  });
+}
+
+// 纯柱状图（不截断，柱数多时标签隔一个显示）
+function buildStatBars(points, unit) {
+  if (!points.length) return '<div class="empty-state" style="padding:26px 8px">暂无训练记录</div>';
+  const w = 360, h = 190;
+  const padL = 30, padR = 10, padT = 18, padB = 30;
+  const plotW = w - padL - padR, plotH = h - padT - padB;
+  const maxVal = Math.max(1, ...points.map(p => p.value));
+  const slot = plotW / points.length;
+  const barW = Math.min(26, Math.max(6, slot * 0.62));
+  const bars = points.map((p, i) => {
+    const bh = p.value > 0 ? Math.max(2, (p.value / maxVal) * plotH) : 0;
+    const x = padL + slot * i + (slot - barW) / 2;
+    const y = padT + plotH - bh;
+    const valText = p.value > 0
+      ? `<text x="${(x + barW / 2).toFixed(1)}" y="${(y - 4).toFixed(1)}" text-anchor="middle" font-size="8" fill="#1e293b">${p.value}</text>` : '';
+    const label = (points.length <= 8 || i % 2 === 0)
+      ? `<text x="${(padL + slot * i + slot / 2).toFixed(1)}" y="${h - 8}" text-anchor="middle" font-size="8" fill="#64748b">${escapeHtml(p.label)}</text>` : '';
+    return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="3" fill="#2864dc"></rect>${valText}${label}`;
+  }).join('');
+  return `<svg class="chart-svg" viewBox="0 0 ${w} ${h}" role="img" aria-label="训练统计柱状图">
+    <line x1="${padL}" y1="${padT + plotH}" x2="${w - padR}" y2="${padT + plotH}" stroke="#e2e8f0" stroke-width="1"></line>
+    <text x="2" y="${padT + 4}" font-size="8" fill="#94a3b8">${maxVal}${unit}</text>
+    <text x="2" y="${padT + plotH}" font-size="8" fill="#94a3b8">0</text>
+    ${bars}
+  </svg>`;
+}
+
+const STAT_PERIOD_LABELS = { day: '日', week: '周', month: '月', year: '年' };
+const STAT_PERIOD_COUNTS = { day: 14, week: 8, month: 6, year: 6 };
+
+async function openStatsDialog(metric) {
+  if (metric === 'time' || metric === 'count') statsMetric = metric;
+  await renderStatsDialog();
+  openDialog('statsDialog');
+}
+
+async function renderStatsDialog() {
+  const sessions = await getAll('sessions');
+  const buckets = statBucketList(statsPeriod, STAT_PERIOD_COUNTS[statsPeriod]);
+  const points = statPointsFrom(sessions, buckets, statsPeriod, statsMetric);
+  const unit = statsMetric === 'time' ? '分钟' : '次';
+  $('statsChartTitle').textContent = `${statsMetric === 'time' ? '时间' : '次数'}趋势（近 ${points.length} ${STAT_PERIOD_LABELS[statsPeriod]}）`;
+  const total = points.reduce((sum, p) => sum + p.value, 0);
+  $('statsTotal').textContent = `合计 ${total} ${unit}`;
+  $('statsChart').innerHTML = buildStatBars(points, unit);
+  document.querySelectorAll('[data-stats-metric]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.statsMetric === statsMetric);
+  });
+  document.querySelectorAll('[data-stats-period]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.statsPeriod === statsPeriod);
+  });
+}
+
+async function openWeekStatsDialog(metric) {
+  const mode = metric === 'time' ? 'time' : 'count';
+  const sessions = await getAll('sessions');
+  const mon = mondayOfDate(new Date());
+  const names = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+  const buckets = names.map((name, i) => {
+    const key = addDaysToDate(mon, i);
+    return { key, label: name, full: shortDate(key) };
+  });
+  const points = statPointsFrom(sessions, buckets, 'day', mode);
+  const unit = mode === 'time' ? '分钟' : '次';
+  $('weekStatsTitle').textContent = mode === 'time' ? '本周运动时长' : '本周训练次数';
+  $('weekStatsChartTitle').textContent = mode === 'time' ? '本周 7 天 · 每天分钟' : '本周 7 天 · 每天次数';
+  $('weekStatsTotal').textContent = `合计 ${points.reduce((sum, p) => sum + p.value, 0)} ${unit}`;
+  $('weekStatsChart').innerHTML = buildStatBars(points, unit);
+  openDialog('weekStatsDialog');
+}
+
 // 课程管理（含自定义动作加入课程 & 排序）
 // v1.52（问题180）：按真实训练流程估算，每一段时间都要算进去：
 // 每组前的起势准备（含休息后再次准备）、动作本身、组间休息、
@@ -3109,7 +3390,7 @@ function estimatePlanItemSeconds(item, exercise) {
   } else {
     const phases = Array.isArray(exercise.tempoPhases) ? exercise.tempoPhases : [];
     const perRep = phases.length
-      ? phases.reduce((sum, p) => sum + clampInt(p.seconds, 1, 120, 3), 0)
+      ? phases.reduce((sum, p) => sum + clampSeconds(p.seconds, 0.5, 120, 3), 0)
       : 3;
     const repsPerSet = target * (exercise.leftRight ? 2 : 1);
     workSeconds = sets * repsPerSet * perRep;
@@ -3219,11 +3500,11 @@ async function renderPlans() {
   $('planList').innerHTML = plans.length
     ? plans.map((p, idx) => {
         const minutes = estimatePlanMinutes(p.items || [], map);
-        const names = (p.items || []).map(i => escapeHtml(map.get(i.exerciseId)?.name || '已删除动作')).join('、');
+        const namesHtml = (p.items || []).map(i => `<span class="plan-action-chip">${escapeHtml(map.get(i.exerciseId)?.name || '已删除动作')}</span>`).join('');
         const pinLabel = p.pinned ? '取消置顶' : '置顶';
         return `<article class="item-card">
           <div class="item-top">
-            <div><h3>${p.pinned ? '📌 ' : ''}${escapeHtml(p.name)}</h3><p>预计用时：约 ${minutes} 分钟<br>${names || '暂无动作'}</p></div>
+            <div><h3>${p.pinned ? '📌 ' : ''}${escapeHtml(p.name)}</h3><p>预计用时：约 ${minutes} 分钟</p><div class="plan-action-names">${namesHtml || '<span class="plan-action-chip">暂无动作</span>'}</div></div>
             <span class="tag">${(p.items || []).length}个动作</span>
           </div>
           <div class="card-actions">
@@ -3601,9 +3882,9 @@ async function renderPlanEditorLists() {
             </div>
           </div>
           <div class="selected-plan-inputs">
-            <label>组数<input type="number" min="1" max="20" class="sel-sets" value="${item.sets}"></label>
-            <label>次数/秒<input type="number" min="1" max="999" class="sel-target" value="${item.target}"></label>
-            <label>休息(秒)<input type="number" min="0" max="600" class="sel-rest" value="${item.restSeconds}"></label>
+            <label>组数<span class="stepper sel-stepper"><button type="button" data-step-btn="-1" title="减少一组">−</button><input type="number" min="1" max="20" class="sel-sets" value="${item.sets}"><button type="button" data-step-btn="1" title="增加一组">＋</button></span></label>
+            <label>次数/秒<span class="stepper sel-stepper"><button type="button" data-step-btn="-1" title="减少">−</button><input type="number" min="1" max="999" class="sel-target" value="${item.target}"><button type="button" data-step-btn="1" title="增加">＋</button></span></label>
+            <label>休息(秒)<span class="stepper sel-stepper"><button type="button" data-step-btn="-5" title="减少5秒">−</button><input type="number" min="0" max="600" class="sel-rest" value="${item.restSeconds}"><button type="button" data-step-btn="5" title="增加5秒">＋</button></span></label>
           </div>
         </div>
       `;
@@ -4193,6 +4474,35 @@ function getTimedRemaining() {
   return Math.max(0, target - (runner?.elapsedSec || 0));
 }
 
+// v1.75（问题255）：训练中按当前组的实际进度实时推进顶部进度条
+function updateWorkProgressBar() {
+  const bar = $('runnerProgressBar');
+  if (!bar || !runner || runner.phase !== 'work') return;
+  const item = currentRunnerItem();
+  if (!item) return;
+  const ex = item.exercise;
+  const totalSets = Math.max(1, runner.items.reduce((sum, it) => sum + (Number(it.sets) || 1), 0));
+  const doneBefore = runner.items.slice(0, runner.index).reduce((sum, it) => sum + (Number(it.sets) || 1), 0);
+  let frac = 0;
+  if (ex?.type === 'time') {
+    const targetSec = Math.max(0, Number(item.target ?? ex.defaultTarget?.target ?? 0) || 0);
+    frac = targetSec > 0 ? Math.min(1, (runner.elapsedSec || 0) / targetSec) : 0;
+  } else {
+    const target = Math.max(1, Number(item.target ?? ex.defaultTarget?.target ?? 1) || 1);
+    const cycle = (ex.tempoPhases || []).reduce((sum, p) => sum + clampSeconds(p.seconds, 0.5, 120, 1), 0);
+    const repFrac = cycle > 0 && runner.tempoSecLeft != null
+      ? Math.max(0, Math.min(1, 1 - runner.tempoSecLeft / cycle)) : 0;
+    frac = Math.min(1, ((runner.completedRepsInSet || 0) + repFrac) / target);
+  }
+  const raw = ((doneBefore + (runner.setIndex - 1) + frac) / totalSets) * 100;
+  const pct = Math.max(0, Math.min(100, raw));
+  // 左右分步切换时当前组进度会归零，进度条只前进不后退
+  const last = Number(bar.dataset.workPct) || 0;
+  const shown = Math.max(last, pct);
+  bar.dataset.workPct = String(shown);
+  bar.style.width = `${shown}%`;
+}
+
 // 更新页面最下方的大倒计时数字
 function updateTempoNumber() {
   const item = runner ? currentRunnerItem() : null;
@@ -4218,7 +4528,7 @@ function startTempoPhase(phaseIdx) {
 
   runner.tempoIndex = phaseIdx % phases.length;
   const p = phases[runner.tempoIndex];
-  runner.tempoSecLeft = clampInt(p.seconds, 1, 120, 3);
+  runner.tempoSecLeft = clampSeconds(p.seconds, 0.5, 120, 3);
   // 计时型动作带节拍时按真实秒数计时，而不是按节拍轮数（否则 40 秒会被做成 40 轮）
   const isTimed = exercise.type === 'time';
   const targetSec = isTimed ? Math.max(0, Number(item.target ?? exercise.defaultTarget?.target ?? 0) || 0) : 0;
@@ -4247,9 +4557,12 @@ function startTempoPhase(phaseIdx) {
       stopRunnerTimer();
       return;
     }
-    runner.tempoSecLeft -= 1;
-    playTickCue(); // 每秒一声轻滴
+    runner.tempoSecLeft -= 0.5;
+    // v1.75（问题249）：半秒步进时滴声仍保持每秒一声
+    runner.tickAccum = (runner.tickAccum || 0) + 0.5;
+    if (runner.tickAccum >= 1) { runner.tickAccum -= 1; playTickCue(); }
     updateTempoNumber();
+    updateWorkProgressBar();
 
     // 计时型：按真实秒数累计，大数字从目标倒数到 0，到点自动结算
     if (isTimed) {
@@ -4303,7 +4616,7 @@ function startTempoPhase(phaseIdx) {
         startTempoPhase(0);
       }
     }
-  }, 1000);
+  }, 500);
 }
 
 // 一次目标达成后：左右侧分步先切到另一侧，否则自动结算本组并进入休息
@@ -5251,7 +5564,8 @@ async function exportJson() {
     sessions: await getAll('sessions'),
     bodyStats: await getAll('bodyStats'),
     moodNotes: await getAll('moodNotes'),
-    weeklySchedule: await getWeeklySchedule()
+    weeklySchedule: await getWeeklySchedule(),
+    shortcuts: await getShortcuts()
   };
   downloadFile(`fitlog-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(backup, null, 2), 'application/json');
   try { localStorage.setItem(LAST_BACKUP_KEY, String(Date.now())); } catch (_) {}
@@ -5391,6 +5705,8 @@ async function importJson(file) {
       await saveWeeklySchedule(parsed.weeklySchedule);
       weeklyViewWeekStart = null;
     }
+    // v1.75：恢复课程/动作快捷格子配置
+    if (parsed.shortcuts) await saveShortcuts(parsed.shortcuts);
     showToast('备份恢复成功');
     await refreshCurrentPage();
   } catch (error) {
@@ -5658,6 +5974,56 @@ async function refreshCurrentPage() {
 }
 
 function bindEvents() {
+  // v1.76（问题250/251）：统计卡片与切换按钮
+  document.addEventListener('click', async e => {
+    const metricBtn = e.target.closest('[data-stats-metric]');
+    if (metricBtn) { statsMetric = metricBtn.dataset.statsMetric; await renderStatsDialog(); return; }
+    const periodBtn = e.target.closest('[data-stats-period]');
+    if (periodBtn) { statsPeriod = periodBtn.dataset.statsPeriod; await renderStatsDialog(); return; }
+    const openBtn = e.target.closest('[data-open-stats]');
+    if (openBtn) { await openStatsDialog(openBtn.dataset.openStats); return; }
+    const weekBtn = e.target.closest('[data-week-stats]');
+    if (weekBtn) { await openWeekStatsDialog(weekBtn.dataset.weekStats); return; }
+  });
+
+  // v1.75（问题253/254）：所有数字框旁的 ＋/－ 按钮统一处理，支持 0.5 步进
+  document.addEventListener('click', e => {
+    const btn = e.target.closest('[data-step-btn]');
+    if (!btn) return;
+    const input = btn.closest('.stepper')?.querySelector('input');
+    if (!input) return;
+    const step = Number(btn.dataset.stepBtn) || 1;
+    const min = Number(input.min);
+    const max = Number(input.max);
+    const cur = Number(input.value);
+    let next = (Number.isFinite(cur) ? cur : min) + step;
+    next = Math.round(next * 2) / 2;
+    if (Number.isFinite(min)) next = Math.max(min, next);
+    if (Number.isFinite(max)) next = Math.min(max, next);
+    input.value = String(next);
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  // v1.75（问题257/258）：快捷格子事件
+  document.addEventListener('click', async e => {
+    const editBtn = e.target.closest('[data-shortcut-edit]');
+    if (editBtn) {
+      const [kind, idx] = editBtn.dataset.shortcutEdit.split(':');
+      await openShortcutDialog(kind, Number(idx));
+      return;
+    }
+    const openBtn = e.target.closest('[data-shortcut-open]');
+    if (openBtn && !openBtn.disabled) {
+      const [kind, idx] = openBtn.dataset.shortcutOpen.split(':');
+      const shortcuts = await getShortcuts();
+      const id = shortcuts[kind][Number(idx)];
+      if (id) openShortcutTarget(kind, id);
+      return;
+    }
+    const pickBtn = e.target.closest('[data-shortcut-pick]');
+    if (pickBtn) { await pickShortcut(pickBtn.dataset.shortcutPick); }
+  });
+  $('clearShortcutBtn')?.addEventListener('click', clearShortcut);
+
   document.querySelectorAll('.nav-item').forEach(btn => btn.addEventListener('click', () => navigate(btn.dataset.page)));
   document.querySelectorAll('[data-go]').forEach(btn => btn.addEventListener('click', () => navigate(btn.dataset.go, { focus: btn.dataset.focus })));
   document.querySelectorAll('[data-close]').forEach(btn => btn.addEventListener('click', () => {
@@ -6298,7 +6664,9 @@ async function init() {
     await seedDefaultWarmupPlans();
     await seedStretchPlansV152(); // v1.52（问题178）：3 门 6–7 分钟拉伸课程
     await seedBackReliefPlanV174(); // v1.74：腰背舒缓（8 个专属动作 + 1 门默认课程）
+    await migrateBackActionNamesV176(); // v1.76（问题256）：整合重复动作，历史记录一并迁移
     await populateCategorySelects();
+    await renderShortcutGrids();
     await renderHome();
 
     // v1.33：判断是否"重新打开软件"。sessionStorage 在进程被杀后会清空，
