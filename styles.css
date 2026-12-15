@@ -117,6 +117,10 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
 .shortcut-main{width:100%;height:42px;border:0;background:transparent;font-size:12px;color:#2c4a6b;padding:2px 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
 .shortcut-cell.empty .shortcut-main{color:#93a9c2;font-size:16px}
 .shortcut-main:active{background:#f2f7fd}
+/* v1.82（需求274/275）：已绑定格子右上角 ✎ 角标，点它换绑/清空；主体点击查看/编辑 */
+.shortcut-corner{position:absolute;top:1px;right:2px;z-index:2;width:20px;height:20px;line-height:18px;padding:0;border:0;background:transparent;color:#9bb0c7;font-size:12px;cursor:pointer;border-radius:5px}
+.shortcut-corner:active{background:#e3eefb;color:#2c4a6b}
+.shortcut-cell:not(.empty) .shortcut-main{padding-right:22px}
 .shortcut-options{display:flex;flex-wrap:wrap;gap:8px;max-height:50vh;overflow:auto}
 .shortcut-option{border:1px solid var(--line);background:#f5f8fc;color:#2c4a6b;border-radius:8px;padding:8px 11px;font-size:13px;cursor:pointer}
 .tag{display:inline-block;white-space:nowrap;flex-shrink:0;background:#eef3fa;color:#4d6682;border-radius:20px;padding:4px 8px;font-size:10px;margin:0 4px 5px 0}
@@ -157,6 +161,16 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
 .app-dialog.plan-dialog #selectedPlanItems{max-height:32dvh;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding-right:2px}
 .app-dialog.plan-dialog .choice-list{max-height:34dvh}
 
+/* v1.83（需求277）：编辑弹窗——软键盘弹出时保存按钮仍可见。内容区独立滚动，保存按钮 sticky 固定在底部 */
+.app-dialog.kb-dialog{max-height:88dvh;display:flex;flex-direction:column;overflow:hidden}
+.app-dialog.kb-dialog form{display:flex;flex-direction:column;flex:1;min-height:0}
+.app-dialog.kb-dialog form>.dialog-head{position:sticky;top:0;z-index:2;background:#fff;padding-bottom:8px;margin-bottom:0;flex:0 0 auto}
+/* 内容区（除标题与按钮行外）可滚动 */
+.app-dialog.kb-dialog>.dialog-head{flex:0 0 auto}
+.app-dialog.kb-dialog>.dialog-actions,.app-dialog.kb-dialog form>.dialog-actions{position:sticky;bottom:-20px;z-index:3;background:#fff;flex:0 0 auto;margin:10px -20px -20px;padding:10px 20px calc(10px + env(safe-area-inset-bottom));border-top:1px solid var(--line)}
+/* 非 form 弹窗的内容直接滚动；form 弹窗由 form 承担滚动 */
+.app-dialog.kb-dialog:not(:has(>form)){overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+.app-dialog.kb-dialog>form{overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
 /* v1.80（需求272）：修复导入弹窗未打开时也显示的问题——补 :not([open]) 隐藏兜底，与 plan-dialog / runner-dialog 一致 */
 .app-dialog.import-dialog:not([open]){display:none}
 /* v1.79（需求269）：导入课表弹窗的「取消/确认导入」始终固定在底部，无需滚动即可看到 */

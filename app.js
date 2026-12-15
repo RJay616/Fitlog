@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.81';
+const APP_VERSION = '1.83';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -1858,8 +1858,37 @@ async function releaseWakeLock() {
   } catch (_) {}
 }
 
-function openDialog(id) { const dialog = $(id); if (dialog && !dialog.open) dialog.showModal(); }
+function openDialog(id) {
+  const dialog = $(id);
+  if (dialog && !dialog.open) {
+    dialog.showModal();
+    // v1.83（需求277）：编辑弹窗打开后按可视视口适配一次（键盘可能已弹出）
+    if (dialog.classList.contains('kb-dialog')) setTimeout(fitKbDialogsToViewport, 0);
+  }
+}
 function closeDialog(id) { const dialog = $(id); if (dialog && dialog.open) dialog.close(); }
+
+// v1.83（需求277）：软键盘弹出时把编辑弹窗对齐可视区顶部、压缩高度，让底部保存按钮始终可见；收起时复位
+function fitKbDialogsToViewport() {
+  if (!window.visualViewport) return;
+  const vv = window.visualViewport;
+  const keyboardUp = (window.innerHeight - vv.height) > 120;
+  document.querySelectorAll('dialog.kb-dialog[open]').forEach(dlg => {
+    if (keyboardUp) {
+      dlg.style.top = `${Math.max(0, vv.offsetTop || 0) + 6}px`;
+      dlg.style.bottom = 'auto';
+      dlg.style.marginLeft = 'auto';
+      dlg.style.marginRight = 'auto';
+      dlg.style.maxHeight = `${Math.max(160, vv.height - 16)}px`;
+    } else {
+      dlg.style.top = '';
+      dlg.style.bottom = '';
+      dlg.style.marginLeft = '';
+      dlg.style.marginRight = '';
+      dlg.style.maxHeight = '';
+    }
+  });
+}
 
 // 分类管理
 async function getCategories() {
@@ -2480,9 +2509,15 @@ async function renderShortcutGrid(kind) {
   wrap.innerHTML = shortcuts[kind].map((id, i) => {
     const target = id ? byId.get(id) : null;
     const label = target ? (target.name || '未命名') : '＋';
-    // v1.78（需求265）：去掉右上角 ✎，整格可点即弹出选择框（原 ✎ 的功能）
-    return `<div class="shortcut-cell${target ? '' : ' empty'}">`
-      + `<button type="button" class="shortcut-main" data-shortcut-edit="${kind}:${i}" title="点击选择${kind === 'plans' ? '课程' : '动作'}">${escapeHtml(label)}</button></div>`;
+    // v1.82（需求274/275）：空格子整格点击弹选择框去绑定
+    if (!target) {
+      return `<div class="shortcut-cell empty">`
+        + `<button type="button" class="shortcut-main" data-shortcut-edit="${kind}:${i}" title="点击选择${kind === 'plans' ? '课程' : '动作'}">${escapeHtml(label)}</button></div>`;
+    }
+    // v1.82（需求274/275）：已绑定格子——主体点击进入查看课程/编辑动作；右上角 ✎ 换绑或清空此格
+    return `<div class="shortcut-cell">`
+      + `<button type="button" class="shortcut-main" data-shortcut-open="${kind}:${i}" title="点击${kind === 'plans' ? '查看课程' : '编辑动作'}">${escapeHtml(label)}</button>`
+      + `<button type="button" class="shortcut-corner" data-shortcut-edit="${kind}:${i}" title="换绑或清空此格">✎</button></div>`;
   }).join('');
 }
 async function renderShortcutGrids() {
@@ -4732,6 +4767,11 @@ function startTempoPhase(phaseIdx) {
   runner.tempoSecLeft = clampSeconds(p.seconds, 0.5, 120, 3);
   // 计时型动作带节拍时按真实秒数计时，而不是按节拍轮数（否则 40 秒会被做成 40 轮）
   const isTimed = exercise.type === 'time';
+  // v1.83（需求276）：次数型节拍按当前段秒数的粒度倒计时——整数节拍每秒减 1（数字按整数跳：3→2→1），
+  // 小数节拍每半秒减 0.5（2.5→2→1.5…）。两种步长总时长相同，滴声仍每秒一声。计时型不动，保持真实秒累计。
+  const wholeStep = !isTimed && Number.isInteger(runner.tempoSecLeft);
+  const beatStep = wholeStep ? 1 : 0.5;
+  const beatTickMs = wholeStep ? 1000 : 500;
   const targetSec = isTimed ? Math.max(0, Number(item.target ?? exercise.defaultTarget?.target ?? 0) || 0) : 0;
   if (isTimed && !runner.plainCueFired) runner.plainCueFired = { ten: false, half: false, left: false, done: false, lastCueSec: -1 };
 
@@ -4758,9 +4798,9 @@ function startTempoPhase(phaseIdx) {
       stopRunnerTimer();
       return;
     }
-    runner.tempoSecLeft -= 0.5;
-    // v1.75（问题249）：半秒步进时滴声仍保持每秒一声
-    runner.tickAccum = (runner.tickAccum || 0) + 0.5;
+    runner.tempoSecLeft -= beatStep;
+    // v1.75（问题249）/ v1.83（需求276）：滴声仍保持每秒一声，与倒计时步长（1 秒或 0.5 秒）无关
+    runner.tickAccum = (runner.tickAccum || 0) + beatStep;
     if (runner.tickAccum >= 1) { runner.tickAccum -= 1; playTickCue(); }
     updateTempoNumber();
     updateWorkProgressBar();
@@ -4817,7 +4857,7 @@ function startTempoPhase(phaseIdx) {
         startTempoPhase(0);
       }
     }
-  }, 500);
+  }, beatTickMs);
 }
 
 // 一次目标达成后：左右侧分步先切到另一侧，否则自动结算本组并进入休息
@@ -6223,12 +6263,27 @@ function bindEvents() {
     input.value = String(next);
     input.dispatchEvent(new Event('change', { bubbles: true }));
   });
-  // v1.75（问题257/258）/ v1.78（需求265）：快捷格子整格可点，点一下直接弹选择框（原 ✎ 的功能）
+  // v1.82（需求274/275）：已绑定格子主体点击→查看课程/编辑动作；右上角 ✎ 或空格子→弹选择框换绑/清空
   document.addEventListener('click', async e => {
+    // 角标（已绑定）和空格子：弹选择框换绑/清空
     const editBtn = e.target.closest('[data-shortcut-edit]');
     if (editBtn) {
       const [kind, idx] = editBtn.dataset.shortcutEdit.split(':');
       await openShortcutDialog(kind, Number(idx));
+      return;
+    }
+    // 已绑定格子主体：课程→查看课程，动作→编辑动作
+    const openBtn = e.target.closest('[data-shortcut-open]');
+    if (openBtn) {
+      const [kind, idx] = openBtn.dataset.shortcutOpen.split(':');
+      const id = (await getShortcuts())[kind][Number(idx)];
+      if (!id) return;
+      if (kind === 'plans') {
+        await showPlanDetail(id);
+      } else {
+        const ex = (await getAll('exercises')).find(x => x.id === id);
+        if (ex) openExerciseEditor(ex);
+      }
       return;
     }
     const pickBtn = e.target.closest('[data-shortcut-pick]');
@@ -6929,6 +6984,11 @@ async function init() {
   } catch (error) {
     console.error(error);
     alert(`FitLog初始化失败：${error.message}。请使用较新的Chrome浏览器，并确认未处于无痕模式。`);
+  }
+  // v1.83（需求277）：软键盘弹出/收起时重排编辑弹窗，避免保存按钮被挡
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', fitKbDialogsToViewport);
+    window.visualViewport.addEventListener('scroll', fitKbDialogsToViewport);
   }
   registerServiceWorker();
 }

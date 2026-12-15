@@ -15,7 +15,7 @@
     <div class="brand"><div class="brand-mark">F</div><div><strong>FitLog</strong><small>我的私人运动教练</small></div></div>
     <div class="topbar-actions">
       <button id="helpBtn" class="help-btn" type="button" title="使用说明" aria-label="使用说明">?</button>
-      <span class="version-badge" id="appVersion">v1.81</span>
+      <span class="version-badge" id="appVersion">v1.83</span>
       <button id="installBtn" class="install-btn hidden" type="button">安装</button>
     </div>
   </header>
@@ -200,7 +200,7 @@
       </div>
       <div class="info-card">
         <b>版本信息</b>
-        <p>FitLog <span id="appVersionData">v1.81</span> · PWA · IndexedDB 本地存储</p>
+        <p>FitLog <span id="appVersionData">v1.83</span> · PWA · IndexedDB 本地存储</p>
         <p id="storageStatus">正在检查本地数据库……</p>
         <!-- v1.61：手动检查更新；有新版本下拉或点此即可刷新加载 -->
         <div class="cache-actions"><button id="btnCheckUpdate" class="small-btn">检查更新</button></div>
@@ -241,7 +241,7 @@
     </div>
   </dialog>
 
-  <dialog id="bodyStatsDialog" class="app-dialog">
+  <dialog id="bodyStatsDialog" class="app-dialog kb-dialog">
     <div class="dialog-head">
       <h2>更新身高体重</h2>
       <button type="button" class="icon-btn" data-close="bodyStatsDialog">×</button>
@@ -287,7 +287,7 @@
   </dialog>
 
   <!-- 运动打卡：跑步 / 其他运动 -->
-  <dialog id="checkinDialog" class="app-dialog">
+  <dialog id="checkinDialog" class="app-dialog kb-dialog">
     <div class="dialog-head">
       <h2>运动打卡</h2>
       <button type="button" class="icon-btn" data-close="checkinDialog">×</button>
@@ -345,7 +345,7 @@
   </dialog>
 
   <!-- 心情 / 训练状态记录 -->
-  <dialog id="moodDialog" class="app-dialog">
+  <dialog id="moodDialog" class="app-dialog kb-dialog">
     <div class="dialog-head">
       <h2 id="moodDialogTitle">心情记录</h2>
       <button type="button" class="icon-btn" data-close="moodDialog">×</button>
@@ -374,7 +374,7 @@
   </dialog>
 
   <!-- 添加 / 编辑动作弹窗 -->
-  <dialog id="exerciseDialog" class="app-dialog">
+  <dialog id="exerciseDialog" class="app-dialog kb-dialog">
     <form id="exerciseForm" method="dialog" novalidate>
       <div class="dialog-head">
         <h2 id="exerciseDialogTitle">添加动作</h2>
@@ -496,7 +496,7 @@
   </dialog>
 
   <!-- 单动作训练：设置组数/次数/休息后直接开始 -->
-  <dialog id="singleTrainDialog" class="app-dialog">
+  <dialog id="singleTrainDialog" class="app-dialog kb-dialog">
     <div class="dialog-head">
       <h2 id="singleTrainTitle">单动作训练</h2>
       <button type="button" class="icon-btn" data-close="singleTrainDialog">×</button>
@@ -624,7 +624,7 @@
   </dialog>
 
   <!-- 本周课表：编辑单个时段格子 -->
-  <dialog id="weeklyCellDialog" class="app-dialog">
+  <dialog id="weeklyCellDialog" class="app-dialog kb-dialog">
     <div class="dialog-head">
       <h2 id="weeklyCellTitle">编辑时段</h2>
       <button type="button" class="icon-btn" data-close="weeklyCellDialog">×</button>
