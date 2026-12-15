@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.83';
+const APP_VERSION = '1.84';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -3313,7 +3313,7 @@ async function showExerciseDetail(id, tab = 'info', chartMetric = 'primary') {
       videoHtml = `<div class="detail-line"><b>教学视频</b><br><video class="detail-video" controls playsinline loop src="${escapeHtml(exercise.videoUrl)}"></video></div>`;
     }
     const tempoHtml = (exercise.tempoPhases && exercise.tempoPhases.length)
-      ? `<div class="detail-line"><b>节拍节奏（起势准备 ${exercise.prepSeconds ?? 5} 秒）</b><br>${exercise.tempoPhases.map((p, i) => `${i + 1}. ${escapeHtml(p.label)}（${p.seconds}秒）`).join('<br>')}<br>训练时每秒滴一声，每完成一次报一个数。</div>`
+      ? `<div class="detail-line"><b>节拍节奏（起势准备 ${exercise.prepSeconds ?? 5} 秒）</b><br>${exercise.tempoPhases.map((p, i) => `${i + 1}. ${escapeHtml(p.label)}（${p.seconds}秒）`).join('<br>')}<br>训练时滴声按设定的节拍间隔响（整数节拍每秒、小数节拍按节拍步长），每完成一次报一个数。</div>`
       : `<div class="detail-line"><b>起势准备</b>：${exercise.prepSeconds ?? 5} 秒</div>`;
 
     $('detailContent').innerHTML = `
@@ -4752,7 +4752,7 @@ function updateTempoNumber() {
   if (reps && item?.exercise?.type === 'time') reps.textContent = val;
 }
 
-// 简洁节拍：每秒滴一声掌握节奏；一次动作开始前只报纯数字（1、2、3…）
+// 简洁节拍：滴声按节拍间隔响（整数节拍每秒、0.5 节拍每半秒，v1.84 需求279）；一次动作开始前只报纯数字（1、2、3…）
 // 达到目标次数后自动进入休息 → 自动下一组 / 下一动作；左右侧动作按左→切换→右分步
 function startTempoPhase(phaseIdx) {
   stopRunnerTimer();
@@ -4768,7 +4768,7 @@ function startTempoPhase(phaseIdx) {
   // 计时型动作带节拍时按真实秒数计时，而不是按节拍轮数（否则 40 秒会被做成 40 轮）
   const isTimed = exercise.type === 'time';
   // v1.83（需求276）：次数型节拍按当前段秒数的粒度倒计时——整数节拍每秒减 1（数字按整数跳：3→2→1），
-  // 小数节拍每半秒减 0.5（2.5→2→1.5…）。两种步长总时长相同，滴声仍每秒一声。计时型不动，保持真实秒累计。
+  // 小数节拍每半秒减 0.5（2.5→2→1.5…）。两种步长总时长相同；次数型滴声按节拍间隔响（需求279）。计时型不动，保持真实秒累计。
   const wholeStep = !isTimed && Number.isInteger(runner.tempoSecLeft);
   const beatStep = wholeStep ? 1 : 0.5;
   const beatTickMs = wholeStep ? 1000 : 500;
@@ -4799,9 +4799,15 @@ function startTempoPhase(phaseIdx) {
       return;
     }
     runner.tempoSecLeft -= beatStep;
-    // v1.75（问题249）/ v1.83（需求276）：滴声仍保持每秒一声，与倒计时步长（1 秒或 0.5 秒）无关
-    runner.tickAccum = (runner.tickAccum || 0) + beatStep;
-    if (runner.tickAccum >= 1) { runner.tickAccum -= 1; playTickCue(); }
+    // v1.84（需求279）：次数型滴声跟随节拍间隔——每个节拍 tick 响一次。
+    // 整数节拍 beatTickMs=1000 → 每秒一响；0.5 节拍 beatTickMs=500 → 每 0.5 秒一响（如开合步）。
+    // 计时型动作仍维持原来的每秒一声（tickAccum 攒满 1 秒），不受节拍步长影响。
+    if (isTimed) {
+      runner.tickAccum = (runner.tickAccum || 0) + beatStep;
+      if (runner.tickAccum >= 1) { runner.tickAccum -= 1; playTickCue(); }
+    } else {
+      playTickCue();
+    }
     updateTempoNumber();
     updateWorkProgressBar();
 

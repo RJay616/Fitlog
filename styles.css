@@ -163,6 +163,8 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
 
 /* v1.83（需求277）：编辑弹窗——软键盘弹出时保存按钮仍可见。内容区独立滚动，保存按钮 sticky 固定在底部 */
 .app-dialog.kb-dialog{max-height:88dvh;display:flex;flex-direction:column;overflow:hidden}
+/* v1.84（需求278）：kb-dialog 的 display:flex 覆盖了浏览器对未打开 dialog 的默认隐藏，导致这些弹窗常驻页面——补兜底，与 plan-dialog/import-dialog 一致 */
+.app-dialog.kb-dialog:not([open]){display:none}
 .app-dialog.kb-dialog form{display:flex;flex-direction:column;flex:1;min-height:0}
 .app-dialog.kb-dialog form>.dialog-head{position:sticky;top:0;z-index:2;background:#fff;padding-bottom:8px;margin-bottom:0;flex:0 0 auto}
 /* 内容区（除标题与按钮行外）可滚动 */
