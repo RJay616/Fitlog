@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.84';
+const APP_VERSION = '1.85';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -4383,7 +4383,7 @@ async function restoreRunnerFromSnapshot(snap) {
     pendingAdvance: snap.pendingAdvance || null,
     paused: true
   };
-  runner.planCompletedCount = await getPlanCompletedCount(runner.planName);
+  runner.planCompletedCount = await getPlanCompletedCount(runner.planId, runner.planName);
   return true;
 }
 
@@ -4418,12 +4418,22 @@ async function startPlan(id) {
 
 // 公共：用给定动作项启动训练执行器（课程训练与单动作训练共用）
 // v1.67（问题231）：同名课程累计完成次数（含本次）。只统计训练，不含运动打卡。
-async function getPlanCompletedCount(planName) {
+// v1.85（需求282）：改成「稳定 ID 优先 + 课程名兜底」。原来只按 planName 精确匹配，
+// 课程改名（如「胸臂背腹」→「胸臂肩背腹」）或动作改名后，旧训练记录的 planName 还是老名字，
+// 匹配不到就变成 0 + 本次 = 1，看起来像「突然从 0 开始记」。课程 planId / 单动作
+// `single:${动作ID}` 是稳定键，改名不影响，能正确找回历史；名字兜底保留给删掉重建同名的课程
+// 以及早期没有 ID 概念的老记录。每条记录只算一次，不会双计。
+async function getPlanCompletedCount(planId, planName) {
   try {
+    const id = String(planId || '').trim();
     const name = String(planName || '').trim();
-    if (!name) return 1;
+    if (!id && !name) return 1;
     const sessions = await getAll('sessions');
-    const done = sessions.filter(s => s.kind !== 'checkin' && (s.planName || '') === name).length;
+    const done = sessions.filter(s => {
+      if (!s || s.kind === 'checkin') return false;
+      if (id && String(s.planId || '') === id) return true;
+      return Boolean(name && String(s.planName || '') === name);
+    }).length;
     return done + 1;
   } catch (_) { return 1; }
 }
@@ -4458,9 +4468,13 @@ async function launchRunner(planId, planName, items) {
     pendingAdvance: null
   };
 
-  runner.planCompletedCount = await getPlanCompletedCount(planName);
+  runner.planCompletedCount = await getPlanCompletedCount(planId, planName);
   await requestWakeLock();
   $('runnerPlanName').textContent = planName;
+  // v1.85（需求280）：新训练开始时清零进度条的只前进记忆值，否则上一场残留的高百分比
+  // 会让 Math.max(last, pct) 把新训练的进度条一直顶在旧值，看起来像进度条错乱。
+  const progressBar = $('runnerProgressBar');
+  if (progressBar) { progressBar.dataset.workPct = '0'; progressBar.style.width = '0%'; }
   setupRunnerPhase(true);
   openDialog('runnerDialog');
 }
@@ -4704,10 +4718,13 @@ function setupRunnerPhase(isFirstStart = false, opts = {}) {
 }
 
 // v1.46：计时型动作统一显示「剩余秒数」（从目标倒数到 0）
+// v1.85（需求281）：向上取整显示整数秒——计时型节拍段可能是 0.5 秒，内部 elapsedSec 按真实
+// 时间以 0.5 为粒度累加，若直接显示小数会出现「整数倒数却每 0.5 秒跳一次」的观感；
+// 取整后整秒倒计时每秒跳一次，与节拍滴声（按节拍间隔）互不干扰。
 function getTimedRemaining() {
   const item = runner ? currentRunnerItem() : null;
   const target = Math.max(0, Number(item?.target ?? item?.exercise?.defaultTarget?.target ?? 0) || 0);
-  return Math.max(0, target - (runner?.elapsedSec || 0));
+  return Math.max(0, Math.ceil(target - (runner?.elapsedSec || 0)));
 }
 
 // v1.75（问题255）：训练中按当前组的实际进度实时推进顶部进度条
@@ -4812,8 +4829,12 @@ function startTempoPhase(phaseIdx) {
     updateWorkProgressBar();
 
     // 计时型：按真实秒数累计，大数字从目标倒数到 0，到点自动结算
+    // v1.85（需求281）：原来无论 tick 是 1000ms 还是 500ms 都固定 +1 秒，
+    // 整数节拍段(1000ms)没问题，但小数节拍段(500ms)会每半秒加 1 秒 → 计时快一倍、
+    // 整数倒计时每 0.5 秒跳一次、很快归零并停在 0。改为按 tick 实际时长累加，
+    // 1000ms +1 / 500ms +0.5，两种情况都是真实秒；显示层用 Math.ceil 保持整数。
     if (isTimed) {
-      runner.elapsedSec = (runner.elapsedSec || 0) + 1;
+      runner.elapsedSec = (runner.elapsedSec || 0) + beatTickMs / 1000;
       const sec = runner.elapsedSec;
       updateTempoNumber();
       if (targetSec >= 1 && runner.plainCueFired) {
@@ -5066,9 +5087,11 @@ function renderRunner(opts = {}) {
   const displayExercise = (runner.phase === 'rest' && runner.pendingAdvance)
     ? (runner.items[runner.pendingAdvance.index]?.exercise || exercise)
     : exercise;
-  const totalSets = runner.items.reduce((sum, i) => sum + i.sets, 0);
-  const completedSets = runner.items.slice(0, runner.index).reduce((sum, i) => sum + i.sets, 0) + runner.setIndex - 1;
-  $('runnerProgressBar').style.width = `${Math.min(100, (completedSets / Math.max(1, totalSets)) * 100)}%`;
+  // v1.85（需求280）：进度条统一由 updateWorkProgressBar 按「组进度 + 组内节拍进度」细粒度推进，
+  // 并用 dataset.workPct 做只前进保护。原来这里用「已完成整组数」粗粒度直接覆盖 style.width，
+  // 和细粒度逻辑互相打架：细粒度推到高值后，一切换节拍段 renderRunner 又把它拉回粗粒度低值，
+  // 下一拍再跳回高值——就是看到的进度条来回突变。
+  updateWorkProgressBar();
 
   const isPureVideo = Boolean(exercise.pureVideo);
   let videoHtml = '';
