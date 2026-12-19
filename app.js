@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.85';
+const APP_VERSION = '1.86';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -639,7 +639,8 @@ function weeklyMarkHtml(state) {
 
 /* ===== 课表 CSV 模板 / 导入 / 导出（v1.37） ===== */
 const WEEKLY_CSV_TAG = 'FITLOG课表v1';
-const WEEKLY_COURSE_HEADER = ['课程名', '动作名', '部位', '组数', '每组目标', '目标单位', '组间休息秒', '节奏'];
+// v1.86：课程库追加「动作要领」「提醒」两列（放在末尾，老 CSV 仍可导入）
+const WEEKLY_COURSE_HEADER = ['课程名', '动作名', '部位', '组数', '每组目标', '目标单位', '组间休息秒', '节奏', '动作要领', '提醒'];
 const WEEKLY_CELL_HEADER = ['周起始日期', '星期', '时段', '格子文字', '关联课程名'];
 // v1.39：导出的课表 CSV 追加「完成状态」列（导入时解析只取前 5 列，自动忽略此列）
 const WEEKLY_CELL_EXPORT_HEADER = [...WEEKLY_CELL_HEADER, '完成状态'];
@@ -676,6 +677,43 @@ function typeToUnit(type) {
 }
 function tempoToString(phases) {
   return (phases || []).map(p => `${p.label || ''}${p.seconds || ''}`).join('');
+}
+
+// v1.86：课表 CSV 里的动作名只保留动作本身。若 CSV 误把课程名写在动作后面，导入时去掉；
+// 反过来也绝不主动给动作名拼接课程名，避免一个动作在不同课程下出现多个名字。
+function normalizeImportedActionName(action, courseName) {
+  let name = String(action || '').trim();
+  const course = String(courseName || '').trim();
+  if (!name || !course) return name;
+  for (const suffix of [`（${course}）`, `(${course})`, ` · ${course}`, `·${course}`]) {
+    if (name.endsWith(suffix)) {
+      const rest = name.slice(0, -suffix.length).trim();
+      if (rest) return rest;
+    }
+  }
+  return name;
+}
+
+// v1.86：按名字从内置动作包取动作要领/提醒；老 CSV 没有这两列时也能自动补上。
+// 顺序：常规默认 → 拉伸 → 腰背（v1.76 合并后去掉后缀的同名）→ 舒缓（带「·舒缓」后缀）
+function builtInActionTemplate(name) {
+  const target = String(name || '').trim();
+  if (!target) return null;
+  // 后缀匹配只限对应包：否则「婴儿式·舒缓」会被常规默认里同名的「婴儿式」抢先命中
+  const groups = [
+    { list: DEFAULT_ACTION_PACK, mode: 'exact' },
+    { list: STRETCH_ACTION_PACK_V152, mode: 'exact' },
+    { list: BACK_ACTION_PACK_V174, mode: 'back' },
+    { list: CALM_ACTION_PACK_V181, mode: 'calm' }
+  ];
+  for (const g of groups) {
+    for (const s of g.list || []) {
+      if (s.name === target) return s;
+      if (g.mode === 'calm' && `${s.name}${CALM_SUFFIX_V181}` === target) return s;
+      if (g.mode === 'back' && s.name.endsWith('·腰背') && s.name.slice(0, -3) === target) return s;
+    }
+  }
+  return null;
 }
 // v1.70（问题236）：休息绿框显示「即将开始的下一组」次数/节拍，如「12次/组，下3停1上2」。
 // 左右切换休息的 pendingAdvance 指向当前动作，即紧接着的右侧一组，取法一致。
@@ -767,15 +805,19 @@ function parseWeeklyCsv(text) {
     }
     if (first === '课程名' || first === '周起始日期') continue;
     if (section === 'course') {
-      const [name, action, muscle, sets, target, unit, rest, tempo] = r;
-      if (!name || !action) continue;
+      const [name, actionRaw, muscle, sets, target, unit, rest, tempo, notes, cue] = r;
+      if (!name || !actionRaw) continue;
+      // v1.86：动作名只取动作本身，不拼接课程名；顺带兼容误写在动作后的课程名后缀
+      const action = normalizeImportedActionName(actionRaw, name);
       courses.push({
         name, action, muscle: muscle || '其他',
         sets: csvNum(sets, 3, 1, 20),
         target: csvNum(target, 12, 1, 999),
         unit: unit || '次',
         rest: csvNum(rest, 40, 0, 600),
-        tempo: tempo || ''
+        tempo: tempo || '',
+        notes: String(notes || '').trim(),
+        cue: String(cue || '').trim()
       });
     } else if (section === 'cell') {
       const [weekStartRaw, day, slotRaw, cellText, planName] = r;
@@ -808,13 +850,18 @@ function buildWeeklyTemplateCsv() {
   const rows = [
     [WEEKLY_CSV_TAG],
     ['# 用法：在【课程库】按行写动作，课程名相同的行会合成一套课程；节奏可留空，如 下3停1起2。'],
+    ['# v1.86：动作名只写动作本身（不要带课程名）；末两列可填动作要领与提醒，新增动作会带上，留空则自动取内置同名动作。'],
     ['# 【周课表】每个格子写 星期/时段/文字/关联课程名；周起始日期填周一。改完保存为 CSV UTF-8 再导入。'],
     ['[课程库]'],
     WEEKLY_COURSE_HEADER,
-    ['周一胸腹臂', '上斜俯卧撑', '胸', 3, 12, '次', 60, '下3停1起2'],
-    ['周一胸腹臂', '弹力带弯举', '手臂', 3, 15, '次', 60, '起2放3'],
-    ['周一胸腹臂', '卷腹', '腰腹', 3, 15, '次', 60, '卷2停1落2'],
-    ['跑步热身', '开合步', '全身', 1, 20, '次', 15, '开1合1停1'],
+    ['周一胸腹臂', '上斜俯卧撑', '胸', 3, 12, '次', 60, '下3停1起2',
+      builtInActionTemplate('上斜俯卧撑')?.notes || '', builtInActionTemplate('上斜俯卧撑')?.cue || ''],
+    ['周一胸腹臂', '弹力带弯举', '手臂', 3, 15, '次', 60, '起2放3',
+      builtInActionTemplate('弹力带弯举')?.notes || '', builtInActionTemplate('弹力带弯举')?.cue || ''],
+    ['周一胸腹臂', '卷腹', '腰腹', 3, 15, '次', 60, '卷2停1落2',
+      builtInActionTemplate('卷腹')?.notes || '', builtInActionTemplate('卷腹')?.cue || ''],
+    ['跑步热身', '开合步', '全身', 1, 20, '次', 15, '开1合1停1',
+      builtInActionTemplate('开合步')?.notes || '', builtInActionTemplate('开合步')?.cue || ''],
     ['[周课表]'],
     WEEKLY_CELL_HEADER,
     [ws, '周一', '下午', '胸腹手臂 + 凯格尔', '周一胸腹臂'],
@@ -842,10 +889,12 @@ async function buildWeeklyCsvState(weekStart = null) {
     for (const item of plan.items || []) {
       const ex = exMap.get(item.exerciseId);
       if (!ex) continue;
+      // v1.86：导出带上动作要领与提醒，重新导入时新建动作可原样恢复；老 CSV 仍兼容
       rows.push([
         plan.name, ex.name, ex.muscle || '其他',
         item.sets ?? 3, item.target ?? 12, typeToUnit(ex.type),
-        item.restSeconds ?? 40, tempoToString(ex.tempoPhases)
+        item.restSeconds ?? 40, tempoToString(ex.tempoPhases),
+        ex.notes || '', ex.cue || ''
       ]);
     }
   }
@@ -955,9 +1004,15 @@ async function applyWeeklyImport() {
     const importedType = unitToType(row.unit);
     const legacySide = importedType === 'side';
     const type = legacySide ? 'reps' : importedType;
+    // v1.86：新动作带上 CSV 里的动作要领/提醒；留空时取内置同名动作模板，老 CSV 也能补上。
+    // name 已经是纯动作名（parseWeeklyCsv 里去掉了课程名后缀），这里绝不再拼接课程名。
+    const template = builtInActionTemplate(name);
     const ex = {
       id: makeId(), name, muscle: row.muscle || '其他', type,
-      leftRight: legacySide, notes: '', cue: '', prepSeconds: 15,
+      leftRight: legacySide,
+      notes: row.notes || template?.notes || '',
+      cue: row.cue || template?.cue || '',
+      prepSeconds: 15,
       defaultTarget: { sets: row.sets, target: row.target, weight: 0, restSeconds: row.rest },
       tempoPhases: parseTempo(row.tempo) || defaultTempoForType(type),
       videoUrl: '', videoBlob: null, pureVideo: false,
