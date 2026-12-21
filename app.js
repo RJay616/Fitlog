@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.88';
+const APP_VERSION = '1.89';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -99,13 +99,13 @@ const DEFAULT_ACTION_PACK = [
   { name:'反向卷腹', muscle:'腰腹', type:'reps', notes:'仰卧屈膝，卷骨盆带下背离地，缓慢落下。', cue:'别用惯性', target:12, tempoPhases:[beat('卷',2,'e'),beat('停',1,'h'),beat('落',2,'i')] },
   { name:'仰卧举腿', muscle:'腰腹', type:'reps', notes:'仰卧，双腿伸直缓慢抬起再落下，下背贴地。', cue:'腰贴地，拱了就停', target:12, tempoPhases:[beat('举',2,'e'),beat('停',1,'h'),beat('落',3,'i')] },
   // —— 有氧与拉伸 ——
-  { name:'登山跑（慢速版）', muscle:'全身', type:'reps', notes:'俯撑，手脚交替轻点地，放慢速度保持节奏。', cue:'脚尖轻点，别砸地', target:20, tempoPhases:[beat('点',1,'e'),beat('换',1,'i'),beat('停',1,'h')] },
-  { name:'原地高抬腿', muscle:'全身', type:'reps', notes:'原地抬腿，前脚掌轻落地，不追求高度。', cue:'前掌落地，要轻', target:20, tempoPhases:[beat('抬',1,'e'),beat('落',1,'i'),beat('停',1,'h')] },
-  { name:'开合步', muscle:'全身', type:'reps', notes:'原地开合踏步，脚不腾空，手脚协调配合。', cue:'脚别离地', target:20, tempoPhases:[beat('开',1,'e'),beat('合',1,'i'),beat('停',1,'h')] },
-  { name:'影子拳击', muscle:'全身', type:'reps', notes:'轻步伐出拳组合，保持节奏，注意挥臂空间。', cue:'留空间，轻出拳', target:20, tempoPhases:[beat('出',1,'e'),beat('收',1,'i'),beat('停',1,'h')] },
+  { name:'登山跑（慢速版）', muscle:'全身', type:'time', notes:'俯撑，手脚交替轻点地，放慢速度保持节奏。', cue:'脚尖轻点，别砸地', target:20, tempoPhases:[beat('点',1,'e'),beat('换',1,'i'),beat('停',1,'h')] },
+  { name:'原地高抬腿', muscle:'全身', type:'time', notes:'原地抬腿，前脚掌轻落地，不追求高度。', cue:'前掌落地，要轻', target:20, tempoPhases:[beat('抬',1,'e'),beat('落',1,'i'),beat('停',1,'h')] },
+  { name:'开合步', muscle:'全身', type:'time', notes:'原地开合踏步，脚不腾空，手脚协调配合。', cue:'脚别离地', target:20, tempoPhases:[beat('开',1,'e'),beat('合',1,'i'),beat('停',1,'h')] },
+  { name:'影子拳击', muscle:'全身', type:'time', notes:'轻步伐出拳组合，保持节奏，注意挥臂空间。', cue:'留空间，轻出拳', target:20, tempoPhases:[beat('出',1,'e'),beat('收',1,'i'),beat('停',1,'h')] },
   { name:'爬楼梯', muscle:'全身', type:'time', notes:'匀速上楼，身体略前倾，下楼坐电梯护膝。', cue:'下楼别跑', target:60, tempoPhases:[beat('上',2,'e'),beat('换',1,'i'),beat('停',1,'h')] },
-  { name:'开合跳', muscle:'全身', type:'reps', notes:'双脚开合跳，落地屈膝缓冲，节奏均匀。', cue:'落地屈膝，轻落地', target:20, tempoPhases:[beat('跳',1,'e'),beat('停',1,'h'),beat('落',1,'i')] },
-  { name:'波比跳', muscle:'全身', type:'reps', notes:'下蹲撑地，俯身，起身跳起，连贯完成。', cue:'落地缓冲，量力而行', target:12, tempoPhases:[beat('蹲',1,'i'),beat('撑',1,'h'),beat('跳',1,'e'),beat('起',1,'e')] },
+  { name:'开合跳', muscle:'全身', type:'time', notes:'双脚开合跳，落地屈膝缓冲，节奏均匀。', cue:'落地屈膝，轻落地', target:20, tempoPhases:[beat('跳',1,'e'),beat('停',1,'h'),beat('落',1,'i')] },
+  { name:'波比跳', muscle:'全身', type:'time', notes:'下蹲撑地，俯身，起身跳起，连贯完成。', cue:'落地缓冲，量力而行', target:12, tempoPhases:[beat('蹲',1,'i'),beat('撑',1,'h'),beat('跳',1,'e'),beat('起',1,'e')] },
   { name:'猫牛式', muscle:'其他', type:'reps', notes:'四点跪姿，脊柱逐节屈伸，配合呼吸。', cue:'随呼吸，慢慢来', target:12, tempoPhases:[beat('弓',3,'e'),beat('停',1,'h'),beat('塌',3,'i')] },
   { name:'90/90 髋部旋转', muscle:'其他', type:'reps', notes:'坐姿双腿各成九十度，交替转髋，上身稳定。', cue:'上身别晃', target:12, tempoPhases:[beat('转',2,'e'),beat('停',1,'h'),beat('回',2,'i')] },
   { name:'髋屈肌拉伸', muscle:'腿部', type:'side', leftRight:true, notes:'弓步跪姿，前腿屈膝前推，后侧髋有拉伸感。', cue:'收臀前推，停三十秒', target:3, tempoPhases:[beat('推',3,'e'),beat('停',8,'h'),beat('收',3,'i')] },
@@ -2126,6 +2126,26 @@ async function fixBuiltinTempoV147() {
   await put('meta', { key: META_KEY, value: { at: nowIso(), fixed } });
 }
 
+// v1.89：把 7 个节奏类动作固化为计时型（time）。这些动作原本内置为计数型，用户已手动改成计时型；
+// 若不固化，v1.46 类型修复迁移（fixBuiltinActionTypesV146）会把内置动作按默认包改回计数型。
+// 默认包定义已在上方改为 time；本迁移负责把用户手机上已改成 time 的记录锁定，一次性 meta 标记。
+const LOCK_TIMED_ACTION_NAMES_V189 = ['登山跑（慢速版）', '原地高抬腿', '开合步', '影子拳击', '开合跳', '波比跳', '肩颈环绕'];
+async function lockTimedActionsV189() {
+  const META_KEY = 'timed-action-lock-v189';
+  const metaList = await getAll('meta');
+  if (metaList.find(m => m.key === META_KEY)) return;
+  const nameSet = new Set(LOCK_TIMED_ACTION_NAMES_V189);
+  const locked = [];
+  for (const e of await getAll('exercises')) {
+    if (!e.builtIn || !nameSet.has(e.name)) continue;
+    if (e.type !== 'time') {
+      await put('exercises', { ...e, type: 'time' });
+      locked.push(e.name);
+    }
+  }
+  await put('meta', { key: META_KEY, value: { at: nowIso(), locked, names: LOCK_TIMED_ACTION_NAMES_V189 } });
+}
+
 // v1.36：三个默认热身课程，首次播种；同名课程已存在则跳过，绝不覆盖用户自建课程
 const DEFAULT_WARMUP_PLANS = [
   { name: '跑步热身', items: [
@@ -2181,7 +2201,7 @@ async function seedDefaultWarmupPlans() {
 // 只播种，不覆盖用户已有同名动作/课程；一次性 meta 标记保证只加一次。
 const STRETCH_ACTION_PACK_V152 = [
   { name:'颈部侧拉伸', muscle:'其他', type:'time', leftRight:true, target:20, notes:'坐直或站直，头缓慢向一侧倾，同侧手轻放头侧辅助，肩保持下沉。', cue:'慢点侧倾，别猛拉', tempoPhases:[beat('倾',5,'e'),beat('停',10,'h'),beat('回',5,'i')] },
-  { name:'肩颈环绕', muscle:'肩', type:'reps', target:8, notes:'双肩向后画圈，幅度由小到大，颈部放松不跟随甩动。', cue:'肩往后绕，别耸肩', tempoPhases:[beat('绕',3,'e'),beat('停',1,'h'),beat('收',2,'i')] },
+  { name:'肩颈环绕', muscle:'肩', type:'time', target:8, notes:'双肩向后画圈，幅度由小到大，颈部放松不跟随甩动。', cue:'肩往后绕，别耸肩', tempoPhases:[beat('绕',3,'e'),beat('停',1,'h'),beat('收',2,'i')] },
   { name:'肩胸门框拉伸', muscle:'胸', type:'time', leftRight:true, target:20, notes:'前臂贴门框，肘略高于肩，身体缓慢前转，胸前有拉伸感即可。', cue:'肩下沉，慢慢前转', tempoPhases:[beat('转',5,'e'),beat('停',10,'h'),beat('回',5,'i')] },
   { name:'髋屈肌静态拉伸', muscle:'腿部', type:'time', leftRight:true, target:25, notes:'弓步跪姿，收臀把髋向前推，后侧大腿根部有拉伸感，腰别塌。', cue:'收臀前推，别塌腰', tempoPhases:[beat('推',5,'e'),beat('停',15,'h'),beat('回',5,'i')] },
   { name:'大腿后侧拉伸', muscle:'腿部', type:'time', leftRight:true, target:25, notes:'坐姿一腿伸直，脚尖回勾，从髋部缓慢前倾，背尽量直。', cue:'从髋部前倾，别弓背', tempoPhases:[beat('倾',5,'e'),beat('停',15,'h'),beat('回',5,'i')] },
@@ -2448,7 +2468,7 @@ const CALM_ACTION_PACK_V181 = [
     notes:'吸气 4 秒肚子鼓起，呼气 6 秒肚子瘪下，盆底和腰部彻底放松，慢慢来。', cue:'吸4呼6，慢慢来',
     tempoPhases:[beat('吸',4,'i'),beat('呼',6,'e')] },
   // 胸肩颈背舒缓
-  { name:'肩颈环绕', muscle:'肩', type:'reps', sets:1, restSeconds:6, target:8,
+  { name:'肩颈环绕', muscle:'肩', type:'time', sets:1, restSeconds:6, target:8,
     notes:'双肩向后画圈，幅度由小到大，颈部放松不跟随甩动。', cue:'肩往后绕，别耸肩',
     tempoPhases:[beat('绕',3,'e'),beat('停',2,'h'),beat('收',3,'i')] },
   { name:'颈部侧拉伸', muscle:'其他', type:'time', leftRight:true, sets:1, restSeconds:6, target:20,
@@ -2536,6 +2556,77 @@ async function seedSoothingPlansV181() {
     added.push(def.name);
   }
   await put('meta', { key: CALM_META_KEY_V181, value: { at: nowIso(), added } });
+}
+
+// v1.89：v1.81 舒缓动作去掉「·舒缓」后缀。去后缀后若动作库已有同名动作（默认动作），
+// 则课程/训练历史/快捷格子全部改指向默认动作 id，并删除这个带后缀的重复动作；
+// 若无同名则原地去后缀保留 id。参照 v1.76「·腰背」去重迁移范式，一次性 meta 标记。
+const CALM_DEDUP_META_KEY_V189 = 'calm-action-dedup-v189';
+async function dedupCalmActionNamesV189() {
+  const metas = await getAll('meta');
+  if (metas.find(m => m.key === CALM_DEDUP_META_KEY_V189)) return;
+  const exercises = await getAll('exercises');
+  const byName = new Map(exercises.map(e => [e.name, e]));
+  const idMap = new Map();     // 后缀动作 id -> 最终 id
+  const renameIds = new Set(); // 无同名：去后缀保留 id
+  const removeIds = new Set(); // 有同名：删除后缀动作
+  for (const ex of exercises) {
+    if (typeof ex.name !== 'string' || !ex.name.endsWith(CALM_SUFFIX_V181)) continue;
+    const baseName = ex.name.slice(0, -CALM_SUFFIX_V181.length);
+    const original = byName.get(baseName);
+    if (original && original.id !== ex.id) {
+      idMap.set(ex.id, original.id);
+      removeIds.add(ex.id);
+    } else if (!original) {
+      idMap.set(ex.id, ex.id);
+      renameIds.add(ex.id);
+    }
+  }
+  if (!idMap.size) {
+    await put('meta', { key: CALM_DEDUP_META_KEY_V189, value: { at: nowIso(), merged: 0, renamed: 0 } });
+    return;
+  }
+  // 课程引用：指向最终 ID（保留原组数/目标/休息）
+  for (const plan of await getAll('plans')) {
+    let changed = false;
+    const items = (plan.items || []).map(it => {
+      const finalId = idMap.get(it.exerciseId);
+      if (finalId && finalId !== it.exerciseId) { changed = true; return { ...it, exerciseId: finalId }; }
+      return it;
+    });
+    if (changed) await put('plans', { ...plan, items });
+  }
+  // 训练历史：exerciseId 指向最终 ID，展示名去掉后缀
+  for (const sess of await getAll('sessions')) {
+    let changed = false;
+    const exs = (sess.exercises || []).map(e => {
+      const finalId = idMap.get(e.exerciseId);
+      let next = e;
+      if (finalId && finalId !== e.exerciseId) { changed = true; next = { ...next, exerciseId: finalId }; }
+      if (typeof next.name === 'string' && next.name.endsWith(CALM_SUFFIX_V181)) {
+        changed = true;
+        next = { ...next, name: next.name.slice(0, -CALM_SUFFIX_V181.length) };
+      }
+      return next;
+    });
+    if (changed) await put('sessions', { ...sess, exercises: exs });
+  }
+  // 快捷格子：动作快捷指向最终 ID
+  const shortcuts = await getShortcuts();
+  let scChanged = false;
+  shortcuts.exercises = shortcuts.exercises.map(id => {
+    const finalId = idMap.get(id);
+    if (finalId && finalId !== id) { scChanged = true; return finalId; }
+    return id;
+  });
+  if (scChanged) await saveShortcuts(shortcuts);
+  // 无同名：去后缀保留；有同名：删除后缀动作
+  for (const id of renameIds) {
+    const ex = exercises.find(e => e.id === id);
+    if (ex) await put('exercises', { ...ex, name: ex.name.slice(0, -CALM_SUFFIX_V181.length) });
+  }
+  for (const id of removeIds) await remove('exercises', id);
+  await put('meta', { key: CALM_DEDUP_META_KEY_V189, value: { at: nowIso(), merged: removeIds.size, renamed: renameIds.size } });
 }
 
 // v1.88（用户新增）：默认课程「核心塑形·腹肌训练」。8 个动作全部引用现有动作库（节拍绑在动作上，
@@ -7109,11 +7200,13 @@ async function init() {
     await migrateActionPackV136();
     await fixBuiltinActionTypesV146();
     await fixBuiltinTempoV147();
+    await lockTimedActionsV189(); // v1.89：把 7 个节奏类动作锁定为计时型，防止被 v1.46 类型修复改回
     await seedDefaultWarmupPlans();
     await seedStretchPlansV152(); // v1.52（问题178）：3 门 6–7 分钟拉伸课程
     await seedBackReliefPlanV174(); // v1.74：腰背舒缓（8 个专属动作 + 1 门默认课程）
     await migrateBackActionNamesV176(); // v1.76（问题256）：整合重复动作，历史记录一并迁移
     await seedSoothingPlansV181(); // v1.81（需求273）：腰背舒缓（改造）+ 胸肩颈背舒缓（新建），专属节拍动作
+    await dedupCalmActionNamesV189(); // v1.89：舒缓动作去「·舒缓」后缀，重名的改指向默认动作并删重复项
     await seedCoreShapingPlanV188(); // v1.88：默认课程「核心塑形·腹肌训练」，引用现有动作，只播种一次
     await populateCategorySelects();
     await renderShortcutGrids();
