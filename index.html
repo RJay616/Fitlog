@@ -15,7 +15,7 @@
     <div class="brand"><div class="brand-mark">F</div><div><strong>FitLog</strong><small>我的私人运动教练</small></div></div>
     <div class="topbar-actions">
       <button id="helpBtn" class="help-btn" type="button" title="使用说明" aria-label="使用说明">?</button>
-      <span class="version-badge" id="appVersion">v1.86</span>
+      <span class="version-badge" id="appVersion">v1.87</span>
       <button id="installBtn" class="install-btn hidden" type="button">安装</button>
     </div>
   </header>
@@ -200,7 +200,7 @@
       </div>
       <div class="info-card">
         <b>版本信息</b>
-        <p>FitLog <span id="appVersionData">v1.86</span> · PWA · IndexedDB 本地存储</p>
+        <p>FitLog <span id="appVersionData">v1.87</span> · PWA · IndexedDB 本地存储</p>
         <p id="storageStatus">正在检查本地数据库……</p>
         <!-- v1.61：手动检查更新；有新版本下拉或点此即可刷新加载 -->
         <div class="cache-actions"><button id="btnCheckUpdate" class="small-btn">检查更新</button></div>
@@ -292,6 +292,9 @@
       <h2>运动打卡</h2>
       <button type="button" class="icon-btn" data-close="checkinDialog">×</button>
     </div>
+    <label>归属日期（算在哪一天，影响课表打勾）
+      <input id="checkinLocalDate" type="date">
+    </label>
     <label>运动类别
       <select id="checkinType">
         <option value="run">跑步</option>
@@ -710,6 +713,17 @@
     <div class="dialog-actions">
       <button type="button" class="primary-btn" data-close="detailDialog">完成</button>
     </div>
+  </dialog>
+
+  <!-- v1.87（需求284）：修改已有运动记录（打卡/训练）的归属日期 -->
+  <dialog id="sessionDateDialog" class="app-dialog kb-dialog">
+    <div class="dialog-head">
+      <h2>修改归属日期</h2>
+      <button type="button" class="icon-btn" data-close="sessionDateDialog">×</button>
+    </div>
+    <p class="dialog-hint">这条记录算在哪一天、决定课表是否打勾。跨国旅行后若发现勾错了日子，可在这里改回。</p>
+    <label>归属日期<input id="sessionDateInput" type="date"></label>
+    <div class="dialog-actions"><button type="button" class="primary-btn" id="saveSessionDateBtn">保存</button></div>
   </dialog>
 
   <!-- v1.76（问题250）：全量训练统计弹窗 -->

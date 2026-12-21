@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.86';
+const APP_VERSION = '1.87';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -2907,7 +2907,8 @@ async function buildSessionMoodMap() {
 function sessionCardHtml(s, moodMap = null) {
   const mood = moodMap?.get(s.id);
   const moodBtnLabel = mood ? '修改心情' : '补记心情';
-  const actions = `<div class="card-actions"><button class="small-btn" data-session-detail="${escapeHtml(s.id)}">查看详情</button><button class="small-btn" data-session-mood="${escapeHtml(s.id)}">${moodBtnLabel}</button><button class="small-btn danger-text" data-session-delete="${escapeHtml(s.id)}">删除记录</button></div>`;
+  // v1.87（需求284）：加「改日期」入口，可修正跨国旅行后课表打错日子的记录
+  const actions = `<div class="card-actions"><button class="small-btn" data-session-detail="${escapeHtml(s.id)}">查看详情</button><button class="small-btn" data-session-date="${escapeHtml(s.id)}">改日期</button><button class="small-btn" data-session-mood="${escapeHtml(s.id)}">${moodBtnLabel}</button><button class="small-btn danger-text" data-session-delete="${escapeHtml(s.id)}">删除记录</button></div>`;
   const moodHtml = mood ? `<div class="session-mood">心情记录：${escapeHtml(mood)}</div>` : '';
   if (s.kind === 'checkin') {
     const c = s.checkin || {};
@@ -2994,6 +2995,9 @@ async function openCheckinDialog() {
   $('checkinHeight').value = body.height ?? '';
   $('checkinWeight').value = body.weight ?? '';
   $('checkinType').value = 'run';
+  // v1.87（需求284）：打卡归属日期默认今天，可手动改成实际运动当天，课表按它打勾
+  const ldField = $('checkinLocalDate');
+  if (ldField) ldField.value = isoDateLocal(new Date());
   $('checkinPhotos').value = '';
   draftCheckinImages = [];
   renderCheckinPhotoPreview();
@@ -3010,8 +3014,11 @@ function toggleCheckinFields() {
 async function saveCheckin() {
   const type = $('checkinType').value;
   const stamped = nowIso();
-  // v1.68（问题235）：同时记下打卡当时的本地日历日，跨国也不漂移
-  const session = { id: makeId(), kind: 'checkin', checkinType: type, startedAt: stamped, localDate: isoDateLocal(new Date()), endedAt: stamped, exercises: [] };
+  // v1.68（问题235）：记下打卡当时的本地日历日，跨国也不漂移
+  // v1.87（需求284）：允许手动指定归属日期；空值/非法值回退今天。课表打勾按此日期判定。
+  const pickedDate = ($('checkinLocalDate')?.value || '').trim();
+  const localDateField = /^\d{4}-\d{2}-\d{2}$/.test(pickedDate) ? pickedDate : isoDateLocal(new Date());
+  const session = { id: makeId(), kind: 'checkin', checkinType: type, startedAt: stamped, localDate: localDateField, endedAt: stamped, exercises: [] };
 
   if (type === 'run') {
     const hasImages = draftCheckinImages.length > 0;
@@ -3890,6 +3897,16 @@ function isIOSDevice() {
 // 纯网页无法做系统悬浮窗，用 <video> 的原生画中画承载 canvas 画面：退出 App/切微信后小窗仍在，
 // 报数沿用 speak() 语音队列。iOS Safari 不支持网页画中画，按钮隐藏并给出提示。
 let pipCanvas = null, pipVideo = null, pipStream = null, pipTimer = null;
+// v1.87（需求285）：当前节拍阶段对应的圆圈颜色（仅运动进行中、且有节拍时有效）。
+// 训练页中央圆圈与画中画浮窗共用同一个取色入口，保证颜色同步；无节拍/非运动阶段返回 null。
+function currentPhaseCircleColor() {
+  const ex = runner ? currentRunnerItem()?.exercise : null;
+  const phases = ex && Array.isArray(ex.tempoPhases) ? ex.tempoPhases : [];
+  if (!runner || runner.phase !== 'work' || !phases.length) return null;
+  const phase = phases[runner.tempoIndex] || phases[0];
+  const c = phase && phase.color;
+  return /^#[0-9a-f]{6}$/i.test(c || '') ? c : PHASE_COLOR.other;
+}
 function pipSupported() {
   return !isIOSDevice()
     && typeof document !== 'undefined'
@@ -3933,7 +3950,10 @@ function drawPipFrame() {
   const ctx = pipCanvas.getContext('2d');
   const W = pipCanvas.width, H = pipCanvas.height;
   const d = pipPhaseText();
-  ctx.fillStyle = '#0f766e'; ctx.fillRect(0, 0, W, H);
+  // v1.87（需求285）：运动进行中（有节拍圆圈）时浮窗背景同步圆圈当前阶段色；
+  // 未训练 / 准备 / 休息 / 完成 / 无节拍动作仍用原来的墨绿色，避免误导。
+  const bgColor = currentPhaseCircleColor() || '#0f766e';
+  ctx.fillStyle = bgColor; ctx.fillRect(0, 0, W, H);
   ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.font = 'bold 20px sans-serif'; ctx.textAlign = 'center';
   ctx.fillText(d.kicker, W / 2, 34);
   ctx.fillStyle = '#ffffff'; ctx.font = 'bold 30px sans-serif';
@@ -5203,7 +5223,8 @@ function renderRunner(opts = {}) {
   // 工作阶段（有节拍）：彩色圆内只放节拍描述汉字；倒计时与暂停/停止放到页面最下方
   let centerHtml = '';
   if (runner.phase === 'work' && currentPhase) {
-    const color = /^#[0-9a-f]{6}$/i.test(currentPhase.color || '') ? currentPhase.color : PHASE_COLOR.other;
+    // v1.87（需求285）：与画中画浮窗共用 currentPhaseCircleColor，确保屏幕圆圈与浮窗颜色完全一致
+    const color = currentPhaseCircleColor() || PHASE_COLOR.other;
     const descText = currentPhase.label || '跟练';
     centerHtml = `
       <div class="phase-circle" style="background:${color}">
@@ -5828,6 +5849,30 @@ function renderHistoryList() {
     historyVisibleCount += HISTORY_PAGE_SIZE;
     renderHistoryList();
   };
+}
+
+// v1.87（需求284）：修改单条记录的归属日期（打卡/训练通用），修正跨时区后课表打勾错位
+let activeSessionDateId = null;
+async function openSessionDateDialog(id) {
+  const s = (await getAll('sessions')).find(x => x.id === id);
+  if (!s) return;
+  activeSessionDateId = id;
+  const input = $('sessionDateInput');
+  if (input) input.value = sessionLocalDate(s) || isoDateLocal(new Date(s.startedAt));
+  openDialog('sessionDateDialog');
+}
+async function saveSessionDate() {
+  if (!activeSessionDateId) return;
+  const val = ($('sessionDateInput')?.value || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(val)) { showToast('请选择正确的日期'); return; }
+  const sessions = await getAll('sessions');
+  const s = sessions.find(x => x.id === activeSessionDateId);
+  if (!s) { closeDialog('sessionDateDialog'); activeSessionDateId = null; return; }
+  await put('sessions', { ...s, localDate: val });
+  closeDialog('sessionDateDialog');
+  activeSessionDateId = null;
+  showToast('归属日期已改为 ' + val);
+  await refreshCurrentPage();
 }
 
 async function showSessionDetail(id) {
@@ -6641,6 +6686,7 @@ function bindEvents() {
   });
   $('checkinType').addEventListener('change', toggleCheckinFields);
   $('saveCheckinBtn').addEventListener('click', saveCheckin);
+  $('saveSessionDateBtn').addEventListener('click', saveSessionDate); // v1.87（需求284）
   $('checkinPhotos').addEventListener('change', handleCheckinPhotos);
   $('checkinPhotoPreview').addEventListener('click', e => {
     const remove = e.target.closest('[data-checkin-photo-remove]');
@@ -6970,6 +7016,8 @@ function bindEvents() {
       return;
     }
     if (target.dataset.sessionDetail) showSessionDetail(target.dataset.sessionDetail);
+    // v1.87（需求284）：改日期入口
+    if (target.dataset.sessionDate) { await openSessionDateDialog(target.dataset.sessionDate); return; }
     if (target.dataset.sessionMood) { await openSessionMoodDialog(target.dataset.sessionMood); return; }
     if (target.dataset.sessionDelete && confirm('确定删除这条训练记录吗？删除后无法恢复。')) {
       await remove('sessions', target.dataset.sessionDelete);
