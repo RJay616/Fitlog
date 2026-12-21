@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.87';
+const APP_VERSION = '1.88';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -2536,6 +2536,47 @@ async function seedSoothingPlansV181() {
     added.push(def.name);
   }
   await put('meta', { key: CALM_META_KEY_V181, value: { at: nowIso(), added } });
+}
+
+// v1.88（用户新增）：默认课程「核心塑形·腹肌训练」。8 个动作全部引用现有动作库（节拍绑在动作上，
+// 无需新增动作），覆盖上腹/下腹/侧腹/深层核心并含激活与放松；护腰思路，不放仰卧起坐、直腿举腿。
+// 一次性 meta 标记保证只播种一次；同名课程已存在则补齐 items，不覆盖用户自己的改动。
+const CORE_META_KEY_V188 = 'core-shaping-plan-v188';
+const CORE_PLAN_NAME_V188 = '核心塑形·腹肌训练';
+const CORE_PLAN_ITEMS_V188 = [
+  { name:'腹式呼吸',     sets:1, target:60,        restSeconds:0 },
+  { name:'死虫式',       sets:3, target:12,        restSeconds:40 },
+  { name:'卷腹',         sets:3, target:15,        restSeconds:40 },
+  { name:'反向卷腹',     sets:3, target:12,        restSeconds:40 },
+  { name:'侧平板支撑',   sets:3, target:30,        restSeconds:40 },
+  { name:'鸟狗式',       sets:3, target:12,        restSeconds:40 },
+  { name:'平板支撑',     sets:3, target:40,        restSeconds:40 },
+  { name:'腹式呼吸放松', sets:1, target:60,        restSeconds:0 }
+];
+
+async function seedCoreShapingPlanV188() {
+  const metas = await getAll('meta');
+  if (metas.find(m => m.key === CORE_META_KEY_V188)) return;
+  const exercises = await getAll('exercises');
+  const byName = new Map(exercises.map(e => [e.name, e.id]));
+  const plans = await getAll('plans');
+  const items = CORE_PLAN_ITEMS_V188.map(i => {
+    const id = byName.get(i.name);
+    return id ? { exerciseId: id, sets: i.sets, target: i.target, restSeconds: i.restSeconds } : null;
+  }).filter(Boolean);
+  const existing = plans.find(p => p.name === CORE_PLAN_NAME_V188);
+  if (existing) {
+    // 同名课程已存在：不覆盖用户已改内容，只在缺 items 时补齐
+    if (!existing.items || !existing.items.length) {
+      await put('plans', { ...existing, items, builtIn: true, updatedAt: nowIso() });
+    }
+  } else {
+    await put('plans', {
+      id: makeId(), name: CORE_PLAN_NAME_V188, items,
+      builtIn: true, createdAt: nowIso(), updatedAt: nowIso()
+    });
+  }
+  await put('meta', { key: CORE_META_KEY_V188, value: { at: nowIso(), added: items.length, name: CORE_PLAN_NAME_V188 } });
 }
 
 // v1.75（问题257/258）：课程页与动作页各 8 个自定义快捷格子，配置存 meta 并纳入备份
@@ -7073,6 +7114,7 @@ async function init() {
     await seedBackReliefPlanV174(); // v1.74：腰背舒缓（8 个专属动作 + 1 门默认课程）
     await migrateBackActionNamesV176(); // v1.76（问题256）：整合重复动作，历史记录一并迁移
     await seedSoothingPlansV181(); // v1.81（需求273）：腰背舒缓（改造）+ 胸肩颈背舒缓（新建），专属节拍动作
+    await seedCoreShapingPlanV188(); // v1.88：默认课程「核心塑形·腹肌训练」，引用现有动作，只播种一次
     await populateCategorySelects();
     await renderShortcutGrids();
     await renderHome();
