@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.89';
+const APP_VERSION = '1.90';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -2804,7 +2804,10 @@ function navigate(page, options = {}) {
       if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, 60);
   } else if (scroll) {
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    // v1.90（需求289）：切页回顶改为瞬时，不再用 behavior:'smooth'。
+    // 平滑滚动在 Android WebView 上会让可视视口产生平移中间态，长列表页（课程页）
+    // 尤为明显，表现为 sticky 顶栏与 fixed 底栏跟着内容上下位移。瞬时回顶规避该抖动。
+    window.scrollTo(0, 0);
   }
 }
 
@@ -4424,6 +4427,7 @@ function runnerSnapshotData() {
     tempoSecLeft: runner.tempoSecLeft,
     completedRepsInSet: runner.completedRepsInSet,
     elapsedSec: runner.elapsedSec,
+    activeMs: getActiveElapsedMs(runner), // v1.90（需求290）：快照保存已累计的有效时间
     sideStage: runner.sideStage,
     enterSideRight: runner.enterSideRight,
     leftDone: runner.leftDone,
@@ -4486,9 +4490,27 @@ async function resumeTrainingFromSnapshot() {
   }
 }
 
-// 本次课程累计用时：从开始训练起算，暂停时间也计入（墙钟时间差）
-function formatElapsedClock(startedAt) {
-  const secs = Math.max(0, Math.floor((Date.now() - new Date(startedAt).getTime()) / 1000));
+// v1.90（需求290）：有效锻炼时间——只累计「运动 / 休息」等运行态，暂停（含退出、键盘遮挡等
+// 造成的暂停）不计入。实现：runner.activeMs 存已结算的毫秒；runner.activeSince 存当前运行段
+// 起始墙钟时间戳，暂停时结算并置空，继续时重新起段。这样即使暂停很久也不会把这段时间算进锻炼时长。
+function getActiveElapsedMs(r) {
+  if (!r) return 0;
+  const acc = Number(r.activeMs) || 0;
+  const cur = r.activeSince ? Math.max(0, Date.now() - r.activeSince) : 0;
+  return acc + cur;
+}
+function settleActiveClock() {
+  if (!runner || !runner.activeSince) return;
+  runner.activeMs = (Number(runner.activeMs) || 0) + Math.max(0, Date.now() - runner.activeSince);
+  runner.activeSince = null;
+}
+function beginActiveClock() {
+  if (!runner || runner.paused || runner.activeSince) return;
+  runner.activeSince = Date.now();
+}
+// 本次课程有效用时（暂停不计）：由 activeMs / activeSince 累计，而非墙钟 startedAt 差值
+function formatElapsedClock(ms) {
+  const secs = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
   const h = Math.floor(secs / 3600);
   const m = Math.floor((secs % 3600) / 60);
   const s = secs % 60;
@@ -4498,8 +4520,8 @@ function formatElapsedClock(startedAt) {
 }
 function updateRunnerClock() {
   const el = $('runnerClock');
-  if (!el || !runner?.session?.startedAt) return;
-  el.textContent = formatElapsedClock(runner.session.startedAt);
+  if (!el || !runner) return;
+  el.textContent = formatElapsedClock(getActiveElapsedMs(runner));
 }
 function startRunnerClock() {
   stopRunnerClock();
@@ -4517,6 +4539,7 @@ function pauseRunner() {
   const video = $('runnerVideo');
   if (video && typeof video.pause === 'function') video.pause();
   cancelSpeech();
+  settleActiveClock(); // v1.90（需求290）：结算有效时间，暂停段不计入
   runner.paused = true;
   saveRunnerSnapshot();
   renderRunner();
@@ -4527,6 +4550,7 @@ function pauseRunner() {
 function resumeRunner() {
   if (!runner) return;
   runner.paused = false;
+  beginActiveClock(); // v1.90（需求290）：从继续这一刻重新起段，之前暂停时间不计入
   clearRunnerSnapshot();
   hideResumeFloat();
   const exercise = currentRunnerItem()?.exercise;
@@ -4582,6 +4606,8 @@ async function restoreRunnerFromSnapshot(snap) {
     tempoSecLeft: snap.tempoSecLeft || 0,
     completedRepsInSet: snap.completedRepsInSet || 0,
     elapsedSec: snap.elapsedSec || 0,
+    activeMs: Number(snap.activeMs) || 0, // v1.90（需求290）：恢复已累计的有效时间
+    activeSince: null, // 恢复后仍处于暂停态，用户点继续时由 beginActiveClock 起段
     sideStage: snap.sideStage || null,
     enterSideRight: Boolean(snap.enterSideRight),
     leftDone: snap.leftDone ?? null,
@@ -4668,6 +4694,9 @@ async function launchRunner(planId, planName, items) {
     },
     phase: prepSec > 0 ? 'prepare' : (firstPure ? 'video' : 'work'),
     remaining: prepSec > 0 ? prepSec : 0,
+    // v1.90（需求290）：有效锻炼时间累计（暂停不计）。起段从现在开始。
+    activeMs: 0,
+    activeSince: Date.now(),
     // 节拍状态
     tempoIndex: 0,
     tempoSecLeft: 0,
@@ -5896,9 +5925,12 @@ async function finishSession(openMood = false) {
   closeTrainingPip(); // v1.70（问题240）：训练结束关闭画中画
   cancelSpeech();
   await releaseWakeLock();
+  // v1.90（需求290）：锻炼时长按有效时间（运动+休息，暂停不计）保存，不再用墙钟时间差
+  settleActiveClock();
   const ended = Date.now();
   runner.session.endedAt = new Date(ended).toISOString();
-  runner.session.durationSeconds = Math.max(0, Math.round((ended - new Date(runner.session.startedAt).getTime()) / 1000));
+  runner.session.durationSeconds = Math.max(0, Math.round(getActiveElapsedMs(runner) / 1000));
+  runner.session.activeDurationMs = Math.round(getActiveElapsedMs(runner));
   const finishedSessionId = runner.session.id;
   const finishedSession = runner.session;
   await put('sessions', finishedSession);
@@ -5932,6 +5964,7 @@ function closeRunner() {
     return;
   }
   // 退出时保存进度快照，并显示续练浮窗（同一会话内可随时继续）
+  settleActiveClock(); // v1.90（需求290）：退出前结算有效时间，暂停段不计入
   runner.paused = true;
   stopRunnerTimer();
   const video = $('runnerVideo');
@@ -7253,9 +7286,15 @@ async function init() {
     alert(`FitLog初始化失败：${error.message}。请使用较新的Chrome浏览器，并确认未处于无痕模式。`);
   }
   // v1.83（需求277）：软键盘弹出/收起时重排编辑弹窗，避免保存按钮被挡
+  // v1.90（需求289）：仅当有键盘避让弹窗打开时才响应可视视口的 resize/scroll。
+  // 课程页等长列表普通滚动也会触发 visualViewport 事件，之前无门控地回调会放大
+  // WebView 的视口平移，导致 sticky 顶栏 / fixed 底栏位移；无弹窗时直接跳过。
   if (window.visualViewport) {
-    window.visualViewport.addEventListener('resize', fitKbDialogsToViewport);
-    window.visualViewport.addEventListener('scroll', fitKbDialogsToViewport);
+    const onViewportChange = () => {
+      if (document.querySelector('dialog.kb-dialog[open]')) fitKbDialogsToViewport();
+    };
+    window.visualViewport.addEventListener('resize', onViewportChange);
+    window.visualViewport.addEventListener('scroll', onViewportChange);
   }
   registerServiceWorker();
 }
