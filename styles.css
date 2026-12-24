@@ -1,15 +1,11 @@
 :root{--navy:#142b45;--blue:#2864dc;--blue2:#eaf1ff;--ink:#182536;--muted:#718096;--line:#e7ebf0;--bg:#f4f6f9;--white:#fff;--green:#16865b;--amber:#d97706;--red:#dc2626;--radius:18px;font-family:Inter,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;color:var(--ink);background:var(--bg);font-synthesis:none}
 *{box-sizing:border-box}
 html,body{overscroll-behavior:none;-webkit-overscroll-behavior:none}
-body{margin:0;min-height:100vh;padding-top:66px;padding-bottom:calc(78px + env(safe-area-inset-bottom));background:var(--bg);touch-action:pan-y}
+body{margin:0;min-height:100vh;padding-bottom:calc(78px + env(safe-area-inset-bottom));background:var(--bg);touch-action:pan-y}
 button,input,select,textarea{font:inherit}
 button{cursor:pointer}
 
-/* v1.91（需求289 真机复现修正）：sticky 顶栏在 Android WebView 长列表滚动时会失去吸顶、
-   随内容滚出视口，并可出现水平错位。改为 fixed 脱离文档流，相对视口恒定吸顶；
-   用 translateZ(0) 提升为独立合成层，避免 WebView 滚动/回顶时的合成层抖动。
-   body 的 padding-top:66px 补偿顶栏脱离文档流后的占位。 */
-.topbar{height:66px;background:var(--navy);color:#fff;display:flex;align-items:center;justify-content:space-between;padding:0 20px;position:fixed;top:0;left:0;right:0;z-index:5;transform:translateZ(0);-webkit-transform:translateZ(0)}
+.topbar{height:66px;background:var(--navy);color:#fff;display:flex;align-items:center;justify-content:space-between;padding:0 20px;position:sticky;top:0;z-index:5}
 .brand{display:flex;align-items:center;gap:10px}
 .brand-mark{width:36px;height:36px;border-radius:12px;background:#fff;color:var(--navy);display:grid;place-items:center;font-weight:900;font-size:21px}
 .brand strong{display:block;font-size:17px;letter-spacing:.3px}
@@ -137,8 +133,7 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
 .full-width{width:100%;text-align:center}
 .empty-state{color:var(--muted);font-size:12px;text-align:center;padding:24px}
 
-/* v1.91（需求289）：底栏同样提升为独立合成层，避免真机滚动时随视口位移/抖动 */
-.bottom-nav{position:fixed;bottom:0;left:0;right:0;z-index:6;background:#fff;border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(5,1fr);padding:8px 5px calc(8px + env(safe-area-inset-bottom));box-shadow:0 -5px 20px #18253608;transform:translateZ(0);-webkit-transform:translateZ(0)}
+.bottom-nav{position:fixed;bottom:0;left:0;right:0;z-index:6;background:#fff;border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(5,1fr);padding:8px 5px calc(8px + env(safe-area-inset-bottom));box-shadow:0 -5px 20px #18253608}
 .nav-item{border:0;background:transparent;color:#8995a4;display:grid;justify-items:center;gap:2px;padding:3px}
 .nav-item span{font-size:20px;line-height:22px}
 .nav-item small{font-size:10px}
