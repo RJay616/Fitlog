@@ -15,7 +15,7 @@
     <div class="brand"><div class="brand-mark">F</div><div><strong>FitLog</strong><small>我的私人运动教练</small></div></div>
     <div class="topbar-actions">
       <button id="helpBtn" class="help-btn" type="button" title="使用说明" aria-label="使用说明">?</button>
-      <span class="version-badge" id="appVersion">v1.90</span>
+      <span class="version-badge" id="appVersion">v1.91</span>
       <button id="installBtn" class="install-btn hidden" type="button">安装</button>
     </div>
   </header>
@@ -200,7 +200,7 @@
       </div>
       <div class="info-card">
         <b>版本信息</b>
-        <p>FitLog <span id="appVersionData">v1.90</span> · PWA · IndexedDB 本地存储</p>
+        <p>FitLog <span id="appVersionData">v1.91</span> · PWA · IndexedDB 本地存储</p>
         <p id="storageStatus">正在检查本地数据库……</p>
         <!-- v1.61：手动检查更新；有新版本下拉或点此即可刷新加载 -->
         <div class="cache-actions"><button id="btnCheckUpdate" class="small-btn">检查更新</button></div>
@@ -841,95 +841,5 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="app.js" defer></script>
-
-  <!-- ===== 289 诊断层（仅诊断版，正式版会移除） ===== -->
-  <script>
-  (function () {
-    const buf = [];          // 环形缓冲，最多 600 帧
-    const MAX = 600;
-    let vvResize = 0, vvScroll = 0;
-    let lastPage = null;
-    let expanded = false;
-
-    const vv = window.visualViewport;
-    if (vv) {
-      vv.addEventListener('resize', () => { vvResize++; });
-      vv.addEventListener('scroll', () => { vvScroll++; });
-    }
-
-    function snap(tag) {
-      const tb = document.querySelector('.topbar');
-      const bn = document.querySelector('.bottom-nav');
-      const rect = el => {
-        if (!el) return { t: '-', b: '-' };
-        const r = el.getBoundingClientRect();
-        return { t: +r.top.toFixed(1), b: +r.bottom.toFixed(1) };
-      };
-      const tr = rect(tb), br = rect(bn);
-      return {
-        t: +performance.now().toFixed(0),
-        tag: tag || '',
-        pg: (document.querySelector('.page.active') || {}).id || '-',
-        sy: +(window.scrollY || 0).toFixed(1),
-        docTop: +(document.scrollingElement?.scrollTop || 0).toFixed(1),
-        inH: window.innerHeight,
-        tbT: tr.t,
-        bnT: br.t, bnB: br.b,
-        vvT: vv ? +vv.offsetTop.toFixed(1) : '-',
-        vvH: vv ? +vv.height.toFixed(1) : '-',
-        vvPT: vv ? +vv.pageTop.toFixed(1) : '-',
-        vvS: vv ? +vv.scale.toFixed(3) : '-',
-        actv: document.activeElement ? (document.activeElement.id || document.activeElement.tagName) : '-',
-        vvR: vvResize, vvSc: vvScroll
-      };
-    }
-
-    function push(tag) {
-      buf.push(snap(tag));
-      if (buf.length > MAX) buf.shift();
-    }
-
-    // 每帧采样
-    function loop() {
-      push('');
-      requestAnimationFrame(loop);
-    }
-    requestAnimationFrame(loop);
-
-    // 捕获切页瞬间的显式标记
-    document.querySelectorAll('.nav-item').forEach(btn => {
-      btn.addEventListener('click', () => {
-        push('CLICK:' + btn.dataset.page);
-        setTimeout(() => push('+150ms'), 150);
-      }, true);
-    });
-
-    // 面板
-    const panel = document.createElement('div');
-    panel.style.cssText = 'position:fixed;left:6px;top:72px;z-index:99999;background:rgba(6,18,32,.9);color:#8fffc0;font:10px/1.35 ui-monospace,Menlo,Consolas,monospace;padding:6px 8px;border-radius:8px;max-width:calc(100vw - 12px);max-height:52vh;overflow:auto;box-shadow:0 4px 18px #0008;white-space:pre-wrap;opacity:.96;cursor:pointer';
-    document.body.appendChild(panel);
-
-    function fmt(s) {
-      return `${String(s.t).padStart(6)} ${s.pg.replace('page-', '').padEnd(8)} sy=${String(s.sy).padStart(4)} inH=${s.inH} | TB.top=${s.tbT} BN.top=${String(s.bnT).padStart(5)} BN.bot=${String(s.bnB).padStart(5)} | vv.top=${s.vvT} vv.h=${s.vvH} vv.pt=${s.vvPT} | vvR=${s.vvR} vvSc=${s.vvSc} focus=${s.actv} ${s.tag}`;
-    }
-
-    function renderPanel() {
-      if (!expanded) {
-        const last = buf.slice(-14);
-        panel.textContent = '【289诊断】点课程tab后看这里 · 点本层展开全部\n' + last.map(fmt).join('\n');
-      } else {
-        // 只显示带 tag 的关键帧 + 最后 40 帧
-        const key = buf.filter(s => s.tag);
-        const tail = buf.slice(-40);
-        panel.textContent = '【关键帧 CLICK】\n' + key.map(fmt).join('\n') + '\n【最近40帧】\n' + tail.map(fmt).join('\n');
-      }
-    }
-    panel.addEventListener('click', () => { expanded = !expanded; renderPanel(); });
-    setInterval(renderPanel, 250);
-
-    // 暴露给控制台/manual
-    window.__diag289 = { snap, get buf() { return buf.slice(); } };
-  })();
-  </script>
 </body>
 </html>
