@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.92';
+const APP_VERSION = '1.93';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -1945,6 +1945,14 @@ function fitKbDialogsToViewport() {
   });
 }
 
+// v1.93（需求289）：外壳高度同步可视视口高度，兼容不支持 dvh 的 Android WebView；
+// 顶栏与底栏由 flex 外壳固定，不随视口变化整体平移。
+function syncAppShellHeight() {
+  const vv = window.visualViewport;
+  const h = Math.round(vv ? vv.height : window.innerHeight);
+  if (h > 0) document.documentElement.style.setProperty('--app-h', `${h}px`);
+}
+
 // 分类管理
 async function getCategories() {
   const metaList = await getAll('meta');
@@ -2804,9 +2812,9 @@ function navigate(page, options = {}) {
       if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, 60);
   } else if (scroll) {
-    // v1.90（需求289）：切页回顶改为瞬时，不再用 behavior:'smooth'。
-    // 平滑滚动在 Android WebView 上会让可视视口产生平移中间态，长列表页（课程页）
-    // 尤为明显，表现为 sticky 顶栏与 fixed 底栏跟着内容上下位移。瞬时回顶规避该抖动。
+    // v1.93（需求289）：文档本身不再滚动，切页回顶滚动 #appMain 内部容器。
+    const main = $('appMain');
+    if (main) main.scrollTop = 0;
     window.scrollTo(0, 0);
   }
 }
@@ -2826,8 +2834,10 @@ function initPullRefresh() {
   let pullAmount = 0;
 
   const atTop = () => {
-    const scroller = document.scrollingElement || document.documentElement;
-    return (window.scrollY || scroller.scrollTop || 0) <= 0;
+    // v1.93：滚动容器改为 #appMain，下拉刷新只认内容区是否到顶
+    const main = $('appMain');
+    const scrollTop = main ? main.scrollTop : (window.scrollY || (document.scrollingElement || document.documentElement).scrollTop || 0);
+    return scrollTop <= 0;
   };
   const reset = () => {
     if (!indicator) return;
@@ -7285,12 +7295,12 @@ async function init() {
     console.error(error);
     alert(`FitLog初始化失败：${error.message}。请使用较新的Chrome浏览器，并确认未处于无痕模式。`);
   }
-  // v1.83（需求277）：软键盘弹出/收起时重排编辑弹窗，避免保存按钮被挡
-  // v1.90（需求289）：仅当有键盘避让弹窗打开时才响应可视视口的 resize/scroll。
-  // 课程页等长列表普通滚动也会触发 visualViewport 事件，之前无门控地回调会放大
-  // WebView 的视口平移，导致 sticky 顶栏 / fixed 底栏位移；无弹窗时直接跳过。
+  // v1.93（需求289）：外壳高度跟随可视视口；软键盘弹出/收起时重排编辑弹窗
+  syncAppShellHeight();
+  window.addEventListener('resize', syncAppShellHeight);
   if (window.visualViewport) {
     const onViewportChange = () => {
+      syncAppShellHeight();
       if (document.querySelector('dialog.kb-dialog[open]')) fitKbDialogsToViewport();
     };
     window.visualViewport.addEventListener('resize', onViewportChange);

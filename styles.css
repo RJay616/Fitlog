@@ -1,15 +1,14 @@
 :root{--navy:#142b45;--blue:#2864dc;--blue2:#eaf1ff;--ink:#182536;--muted:#718096;--line:#e7ebf0;--bg:#f4f6f9;--white:#fff;--green:#16865b;--amber:#d97706;--red:#dc2626;--radius:18px;font-family:Inter,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;color:var(--ink);background:var(--bg);font-synthesis:none}
 *{box-sizing:border-box}
-html,body{overscroll-behavior:none;-webkit-overscroll-behavior:none}
-body{margin:0;min-height:100vh;padding-top:66px;padding-bottom:calc(78px + env(safe-area-inset-bottom));background:var(--bg);touch-action:pan-y}
+html,body{overscroll-behavior:none;-webkit-overscroll-behavior:none;height:var(--app-h,100dvh);overflow:hidden}
+body{margin:0;height:var(--app-h,100dvh);display:flex;flex-direction:column;position:relative;background:var(--bg);touch-action:pan-y}
 button,input,select,textarea{font:inherit}
 button{cursor:pointer}
 
-/* v1.91（需求289 真机复现修正）：sticky 顶栏在 Android WebView 长列表滚动时会失去吸顶、
-   随内容滚出视口，并可出现水平错位。改为 fixed 脱离文档流，相对视口恒定吸顶；
-   用 translateZ(0) 提升为独立合成层，避免 WebView 滚动/回顶时的合成层抖动。
-   body 的 padding-top:66px 补偿顶栏脱离文档流后的占位。 */
-.topbar{height:66px;background:var(--navy);color:#fff;display:flex;align-items:center;justify-content:space-between;padding:0 20px;position:fixed;top:0;left:0;right:0;z-index:5;transform:translateZ(0);-webkit-transform:translateZ(0)}
+/* v1.93（需求289 结构修正）：顶栏、底栏都不再用 fixed/sticky 贴视口，而是作为 flex 外壳的
+   固定段；文档本身不滚动，只有 #appMain 内部滚动。这样 Android PWA 的视口变化不会再把
+   顶栏与底栏作为一个合成层整体上下平移，也不再出现「点课程 tab 后底栏往下掉、只剩图标」。 */
+.topbar{flex:0 0 66px;height:66px;background:var(--navy);color:#fff;display:flex;align-items:center;justify-content:space-between;padding:0 20px;position:relative;z-index:5}
 .brand{display:flex;align-items:center;gap:10px}
 .brand-mark{width:36px;height:36px;border-radius:12px;background:#fff;color:var(--navy);display:grid;place-items:center;font-weight:900;font-size:21px}
 .brand strong{display:block;font-size:17px;letter-spacing:.3px}
@@ -17,7 +16,7 @@ button{cursor:pointer}
 .install-btn{border:1px solid #6d8299;background:#263f5a;color:#fff;border-radius:20px;padding:7px 14px}
 .hidden{display:none!important}
 
-main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
+main{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;width:100%;max-width:760px;margin:0 auto;padding:18px 16px 28px}
 .page{display:none}
 .page.active{display:block}
 
@@ -138,7 +137,7 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
 .empty-state{color:var(--muted);font-size:12px;text-align:center;padding:24px}
 
 /* v1.91（需求289）：底栏同样提升为独立合成层，避免真机滚动时随视口位移/抖动 */
-.bottom-nav{position:fixed;bottom:0;left:0;right:0;z-index:6;background:#fff;border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(5,1fr);padding:8px 5px calc(8px + env(safe-area-inset-bottom));box-shadow:0 -5px 20px #18253608;transform:translateZ(0);-webkit-transform:translateZ(0)}
+.bottom-nav{flex:0 0 auto;position:relative;z-index:6;background:#fff;border-top:1px solid var(--line);display:grid;grid-template-columns:repeat(5,1fr);padding:8px 5px calc(8px + env(safe-area-inset-bottom));box-shadow:0 -5px 20px #18253608}
 .nav-item{border:0;background:transparent;color:#8995a4;display:grid;justify-items:center;gap:2px;padding:3px}
 .nav-item span{font-size:20px;line-height:22px}
 .nav-item small{font-size:10px}
@@ -402,7 +401,7 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
 .help-list li{margin-bottom:8px;line-height:1.7}
 
 /* 下拉刷新提示条 */
-.pull-indicator{position:fixed;top:66px;left:0;right:0;z-index:4;text-align:center;font-size:11px;color:var(--navy);background:#e4edf8;height:0;overflow:hidden;line-height:34px;transition:height .18s ease}
+.pull-indicator{position:absolute;top:66px;left:0;right:0;z-index:4;text-align:center;font-size:11px;color:var(--navy);background:#e4edf8;height:0;overflow:hidden;line-height:34px;transition:height .18s ease}
 .pull-indicator.show{height:34px}
 
 /* 纯视频跟练变灰 */
@@ -556,7 +555,7 @@ main{max-width:760px;margin:0 auto;padding:18px 16px 28px}
   .quick-grid{grid-template-columns:repeat(2,1fr)}
   .runner-dialog{border-radius:0;bottom:0;max-height:100dvh}
   .runner-body{padding:10px 24px calc(12px + env(safe-area-inset-bottom))}
-  .bottom-nav{left:50%;right:auto;transform:translateX(-50%);width:min(100%,760px);border-left:1px solid var(--line);border-right:1px solid var(--line)}
+  .bottom-nav{margin:0 auto;width:min(100%,760px);border-left:1px solid var(--line);border-right:1px solid var(--line)}
 }
 
 /* v1.45 课程排序按钮 */
