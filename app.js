@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.93';
+const APP_VERSION = '1.94';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -3052,8 +3052,11 @@ async function buildSessionMoodMap() {
 function sessionCardHtml(s, moodMap = null) {
   const mood = moodMap?.get(s.id);
   const moodBtnLabel = mood ? '修改心情' : '补记心情';
-  // v1.87（需求284）：加「改日期」入口，可修正跨国旅行后课表打错日子的记录
-  const actions = `<div class="card-actions"><button class="small-btn" data-session-detail="${escapeHtml(s.id)}">查看详情</button><button class="small-btn" data-session-date="${escapeHtml(s.id)}">改日期</button><button class="small-btn" data-session-mood="${escapeHtml(s.id)}">${moodBtnLabel}</button><button class="small-btn danger-text" data-session-delete="${escapeHtml(s.id)}">删除记录</button></div>`;
+  // v1.94（需求292）：「改日期」仅对手动打卡记录开放；FitLog 训练记录的时间由系统按实际训练写入，不允许修改
+  const dateBtn = s.kind === 'checkin'
+    ? `<button class="small-btn" data-session-date="${escapeHtml(s.id)}">改日期</button>`
+    : '';
+  const actions = `<div class="card-actions"><button class="small-btn" data-session-detail="${escapeHtml(s.id)}">查看详情</button>${dateBtn}<button class="small-btn" data-session-mood="${escapeHtml(s.id)}">${moodBtnLabel}</button><button class="small-btn danger-text" data-session-delete="${escapeHtml(s.id)}">删除记录</button></div>`;
   const moodHtml = mood ? `<div class="session-mood">心情记录：${escapeHtml(mood)}</div>` : '';
   if (s.kind === 'checkin') {
     const c = s.checkin || {};
@@ -4662,20 +4665,56 @@ async function startPlan(id) {
 // 公共：用给定动作项启动训练执行器（课程训练与单动作训练共用）
 // v1.67（问题231）：同名课程累计完成次数（含本次）。只统计训练，不含运动打卡。
 // v1.85（需求282）：改成「稳定 ID 优先 + 课程名兜底」。原来只按 planName 精确匹配，
-// 课程改名（如「胸臂背腹」→「胸臂肩背腹」）或动作改名后，旧训练记录的 planName 还是老名字，
-// 匹配不到就变成 0 + 本次 = 1，看起来像「突然从 0 开始记」。课程 planId / 单动作
-// `single:${动作ID}` 是稳定键，改名不影响，能正确找回历史；名字兜底保留给删掉重建同名的课程
-// 以及早期没有 ID 概念的老记录。每条记录只算一次，不会双计。
+// v1.94（需求293）：课程主体归一化，用于把「同一套训练的不同周/不同导入副本」合并统计。
+// 去掉星期前缀（周一·/星期四）、导入另存为追加的日期后缀（12-25 / 2026-12-25）、
+// 末尾序号（-2 / （3））、以及轻量/加强等强度修饰，保留真正的训练部位主体。
+// 例如「周一·胸臂肩背腹」「周四·胸臂肩背腹」「周六·胸臂肩背腹（轻量）」→ 胸臂肩背腹；
+// 「臀腿」「臀腿 12-25」「周日·轻量臀腿」→ 臀腿。
+function planSubjectKey(raw) {
+  let s = String(raw || '').trim().toLowerCase();
+  if (!s) return '';
+  s = s.replace(/^(?:周|星期)[一二三四五六日天][\s·:：.\-]*/, '');
+  s = s.replace(/^(?:轻量|轻度|加强|强化|进阶)/, '');
+  s = s.replace(/(?:轻量|轻度|加强|强化|进阶)$/, '');
+  s = s.replace(/[（(][^）)]*(?:第?\d{1,2}周|\d{1,2}月\d{1,2}日|20\d{2}[-./]\d{1,2}[-./]\d{1,2}|\d{1,2}[-./]\d{1,2})[^）)]*[）)]\s*$/i, '');
+  s = s.replace(/[\s_\-—（）()\[\]]*(?:20\d{2}[-./]\d{1,2}[-./]\d{1,2}|\d{1,2}[-./]\d{1,2})(?:-\d+)?\s*$/i, '');
+  s = s.replace(/[\s_\-—（）()\[\]]+\d{1,2}\s*$/, '');
+  s = s.replace(/[（(]\s*(?:轻量|轻度|加强|强化|进阶)\s*[）)]/g, '');
+  s = s.replace(/(?:^|[\s·:：\-—])(?:轻量|轻度|加强|强化|进阶)(?=[\s·:：\-—]|$)/g, ' ');
+  s = s.replace(/[\s·:：\-—_（）()\[\]、,，]+/g, '');
+  return s;
+}
+
+// 公共：统计本课程累计完成次数（含本次）。只统计 FitLog 训练，不含运动打卡。
+// v1.85（需求282）：稳定 ID 优先 + 名字兜底；
+// v1.94（需求293）：进一步按「课程主体」合并——跨周换课表、导入另存为新课程、
+// 计划 ID 变了或标题带星期/日期/轻量后缀，只要主体一样就累计，不再分开统计。
+// 单动作训练（single:动作ID）保持独立，不参与主体合并，避免不同单动作被误算到一起。
 async function getPlanCompletedCount(planId, planName) {
   try {
     const id = String(planId || '').trim();
     const name = String(planName || '').trim();
+    const isSingle = id.startsWith('single:');
     if (!id && !name) return 1;
-    const sessions = await getAll('sessions');
+    const [sessions, plans] = await Promise.all([getAll('sessions'), getAll('plans')]);
+    const idToName = new Map(plans.map(p => [String(p.id || ''), String(p.name || '')]));
+    let subject = isSingle ? '' : planSubjectKey(name || idToName.get(id));
+    // 当前计划只给了 ID、没有名字时，从同 ID 的历史记录里补出主体
+    if (!isSingle && !subject) {
+      const hit = sessions.find(s => s && s.kind !== 'checkin' && String(s.planId || '') === id && s.planName);
+      subject = planSubjectKey(hit?.planName);
+    }
     const done = sessions.filter(s => {
       if (!s || s.kind === 'checkin') return false;
-      if (id && String(s.planId || '') === id) return true;
-      return Boolean(name && String(s.planName || '') === name);
+      const sid = String(s.planId || '');
+      const sname = String(s.planName || '');
+      if (isSingle || sid.startsWith('single:')) {
+        if (id && sid === id) return true;
+        return Boolean(name && !isSingle && sname === name);
+      }
+      if (id && sid === id) return true;
+      if (!subject) return Boolean(name && sname === name);
+      return planSubjectKey(sname || idToName.get(sid)) === subject;
     }).length;
     return done + 1;
   } catch (_) { return 1; }
@@ -6026,11 +6065,12 @@ function renderHistoryList() {
   };
 }
 
-// v1.87（需求284）：修改单条记录的归属日期（打卡/训练通用），修正跨时区后课表打勾错位
+// v1.94（需求292）：仅「手动打卡」记录可修改归属日期；FitLog 训练记录的时间不可改
 let activeSessionDateId = null;
 async function openSessionDateDialog(id) {
   const s = (await getAll('sessions')).find(x => x.id === id);
   if (!s) return;
+  if (s.kind !== 'checkin') { showToast('FitLog 训练记录的时间不可修改'); return; }
   activeSessionDateId = id;
   const input = $('sessionDateInput');
   if (input) input.value = sessionLocalDate(s) || isoDateLocal(new Date(s.startedAt));
@@ -6043,10 +6083,20 @@ async function saveSessionDate() {
   const sessions = await getAll('sessions');
   const s = sessions.find(x => x.id === activeSessionDateId);
   if (!s) { closeDialog('sessionDateDialog'); activeSessionDateId = null; return; }
-  await put('sessions', { ...s, localDate: val });
+  if (s.kind !== 'checkin') {
+    closeDialog('sessionDateDialog'); activeSessionDateId = null;
+    showToast('FitLog 训练记录的时间不可修改');
+    return;
+  }
+  // v1.94（需求292）：打卡记录改日期时同步 startedAt 的日期部分（保留原时分秒），
+  // 让历史卡片显示时间、排序与课表打勾三处一致；FitLog 训练记录不受影响。
+  const old = new Date(s.startedAt);
+  const clock = isNaN(old.getTime()) ? '00:00:00'
+    : `${String(old.getHours()).padStart(2, '0')}:${String(old.getMinutes()).padStart(2, '0')}:${String(old.getSeconds()).padStart(2, '0')}`;
+  await put('sessions', { ...s, localDate: val, startedAt: `${val}T${clock}` });
   closeDialog('sessionDateDialog');
   activeSessionDateId = null;
-  showToast('归属日期已改为 ' + val);
+  showToast('打卡日期已改为 ' + val);
   await refreshCurrentPage();
 }
 
