@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.94';
+const APP_VERSION = '1.95';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -3845,7 +3845,9 @@ function estimatePlanMinutes(items, exerciseMap) {
 }
 
 // 课程信息 HTML（查看课程 / 编辑中预览共用）
-function buildPlanDetailHtml(items, exerciseMap) {
+// v1.95（需求294）：查看课程时传入 trainedCount，在「预计计划用时」下一行显示「本课程已训练XX次」；
+// 编辑中草稿预览不传该参数，保持原有展示。
+function buildPlanDetailHtml(items, exerciseMap, trainedCount) {
   const minutes = estimatePlanMinutes(items, exerciseMap);
   const rows = items.length
     ? items.map((item, idx) => {
@@ -3856,8 +3858,12 @@ function buildPlanDetailHtml(items, exerciseMap) {
         return `<div class="plan-detail-row"><b>${idx + 1}. ${escapeHtml(name)}</b><small>${escapeHtml(detail)}</small></div>`;
       }).join('')
     : '<div class="empty-state">这个课程还没有添加动作。</div>';
+  const trainedLine = typeof trainedCount === 'number'
+    ? `<div class="detail-line"><b>本课程已训练：</b>${trainedCount} 次</div>`
+    : '';
   return `
     <div class="detail-line"><b>预计计划用时：</b>约 ${minutes} 分钟（含每组起势准备、动作时间、组间休息、左右侧切换与动作间休息，按当前节拍估算）</div>
+    ${trainedLine}
     <div class="detail-line"><b>课程组成（共 ${items.length} 项）</b></div>
     ${rows}
   `;
@@ -3869,10 +3875,13 @@ async function showPlanDetail(id) {
   // v1.58（问题199）：记录当前课程 id，动作时长变化后据此同步刷新详情预计用时
   const detailDlg = $('planDetailDialog');
   if (detailDlg) detailDlg.dataset.planId = id;
-  const exercises = await getAll('exercises');
+  const [exercises, trainedCount] = await Promise.all([
+    getAll('exercises'),
+    countPlanTrainingSessions(plan.id, plan.name)
+  ]);
   const map = new Map(exercises.map(e => [e.id, e]));
   $('planDetailTitle').textContent = plan.name;
-  $('planDetailContent').innerHTML = buildPlanDetailHtml(plan.items || [], map);
+  $('planDetailContent').innerHTML = buildPlanDetailHtml(plan.items || [], map, trainedCount);
   // v1.46：课表与课程列表共用的查看弹窗，底部「完成 / 开始运动」各占一半
   const startBtn = $('planDetailStartBtn');
   if (startBtn) {
@@ -4685,17 +4694,18 @@ function planSubjectKey(raw) {
   return s;
 }
 
-// 公共：统计本课程累计完成次数（含本次）。只统计 FitLog 训练，不含运动打卡。
+// 公共：统计本课程「已保存的历史训练次数」（不含未开始的本次）。只统计 FitLog 训练，不含运动打卡。
 // v1.85（需求282）：稳定 ID 优先 + 名字兜底；
 // v1.94（需求293）：进一步按「课程主体」合并——跨周换课表、导入另存为新课程、
 // 计划 ID 变了或标题带星期/日期/轻量后缀，只要主体一样就累计，不再分开统计。
 // 单动作训练（single:动作ID）保持独立，不参与主体合并，避免不同单动作被误算到一起。
-async function getPlanCompletedCount(planId, planName) {
+// v1.95（需求294）：抽为公共函数，课程详情「本课程已训练XX次」与结束页累计次数共用同一口径。
+async function countPlanTrainingSessions(planId, planName) {
   try {
     const id = String(planId || '').trim();
     const name = String(planName || '').trim();
     const isSingle = id.startsWith('single:');
-    if (!id && !name) return 1;
+    if (!id && !name) return 0;
     const [sessions, plans] = await Promise.all([getAll('sessions'), getAll('plans')]);
     const idToName = new Map(plans.map(p => [String(p.id || ''), String(p.name || '')]));
     let subject = isSingle ? '' : planSubjectKey(name || idToName.get(id));
@@ -4704,7 +4714,7 @@ async function getPlanCompletedCount(planId, planName) {
       const hit = sessions.find(s => s && s.kind !== 'checkin' && String(s.planId || '') === id && s.planName);
       subject = planSubjectKey(hit?.planName);
     }
-    const done = sessions.filter(s => {
+    return sessions.filter(s => {
       if (!s || s.kind === 'checkin') return false;
       const sid = String(s.planId || '');
       const sname = String(s.planName || '');
@@ -4716,7 +4726,13 @@ async function getPlanCompletedCount(planId, planName) {
       if (!subject) return Boolean(name && sname === name);
       return planSubjectKey(sname || idToName.get(sid)) === subject;
     }).length;
-    return done + 1;
+  } catch (_) { return 0; }
+}
+
+// 公共：统计本课程累计完成次数（含本次）。只统计 FitLog 训练，不含运动打卡。
+async function getPlanCompletedCount(planId, planName) {
+  try {
+    return (await countPlanTrainingSessions(planId, planName)) + 1;
   } catch (_) { return 1; }
 }
 
