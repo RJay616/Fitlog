@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.95';
+const APP_VERSION = '1.96';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -4094,7 +4094,7 @@ function pipPhaseText() {
     num = String(runner.remaining);
     sub = runner.restKind === 'switch' ? '切换休息' : '休息';
   } else if (runner.phase === 'prepare') {
-    num = String(runner.remaining);
+    num = String(runner.prepareQuickStart ? Math.min(3, runner.remaining) : runner.remaining);
     sub = '起势准备';
   } else if (runner.phase === 'done') {
     num = '✓';
@@ -4204,6 +4204,185 @@ document.addEventListener('fullscreenchange', () => {
     if (btn) btn.textContent = '横屏查看';
   }
 });
+
+// ===== v1.96（需求295）：全屏课表「保存图片」——原生 Canvas 2D 导出 PNG =====
+// 离线可用、不引外部库。按「当前查看周」重绘：周次标题 + 周一~周日 × 上午/下午/晚上，
+// 包含格子文字、关联课程名与每门课程 / 整格的 ✓✕ 打勾状态；按用户要求不含底部部位行。
+function canvasTrimEllipsis(ctx, text, maxWidth) {
+  let out = String(text || '');
+  while (out.length > 1 && ctx.measureText(out + '…').width > maxWidth) out = out.slice(0, -1);
+  return out + '…';
+}
+function canvasWrapText(ctx, text, maxWidth, maxLines) {
+  const chars = Array.from(String(text || ''));
+  const lines = [];
+  let line = '';
+  for (let i = 0; i < chars.length; i++) {
+    const next = line + chars[i];
+    if (line && ctx.measureText(next).width > maxWidth) {
+      lines.push(line);
+      line = chars[i];
+      if (lines.length === maxLines) {
+        lines[maxLines - 1] = canvasTrimEllipsis(ctx, lines[maxLines - 1], maxWidth);
+        return lines;
+      }
+    } else line = next;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+function drawWeeklyPngMark(ctx, x, y, state, size) {
+  if (state !== 'done' && state !== 'missed') return;
+  const r = size / 2;
+  ctx.beginPath();
+  ctx.arc(x + r, y + r, r, 0, Math.PI * 2);
+  ctx.fillStyle = state === 'done' ? '#dcfce7' : '#fee2e2';
+  ctx.fill();
+  ctx.fillStyle = state === 'done' ? '#15803d' : '#b91c1c';
+  ctx.font = `800 ${Math.round(size * 0.72)}px "PingFang SC","Microsoft YaHei",system-ui,sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(state === 'done' ? '✓' : '✕', x + r, y + r + 0.5);
+}
+async function collectWeeklyPngCells(weekStart) {
+  const schedule = await getWeeklySchedule();
+  const cellMap = schedule.weeks[weekStart]?.cells || {};
+  const plans = await getAll('plans');
+  const planMap = new Map(plans.map(p => [p.id, p]));
+  const sessions = await getAll('sessions');
+  const dates = weekDates(weekStart);
+  const dateByDay = Object.fromEntries(dates.map(d => [d.day, d.date]));
+  const rows = WEEK_SLOTS.map(slot => ({
+    slot,
+    cells: dates.map(d => {
+      const cell = cellMap[weeklyCellKey(d.day, slot.key)];
+      const text = String(cell?.text || '').trim();
+      const planIds = weeklyCellPlanIds(cell);
+      const planEntries = planIds.map(pid => ({
+        name: planMap.get(pid)?.name || '课程已删除',
+        mark: weeklyPlanDoneState(pid, dateByDay[d.day], sessions)
+      }));
+      const hasFixedPlan = weeklyCellFixedPlanIds(cell).length > 0;
+      const showCellMark = text ? !hasFixedPlan : !planIds.length;
+      return {
+        text,
+        plans: planEntries,
+        cellMark: showCellMark ? weeklyCellDoneState(cell, dateByDay[d.day], slot.key, sessions) : null
+      };
+    })
+  }));
+  return { weekStart, label: weekLabel(weekStart, schedule.currentWeekStart), dates, rows };
+}
+function buildWeeklyPngCanvas(data) {
+  const FONT = '"PingFang SC","Microsoft YaHei",system-ui,sans-serif';
+  const PAD = 24, TITLE_H = 72, HEAD_H = 42, ROW_HEAD_W = 92, DAY_W = 196;
+  const W = PAD * 2 + ROW_HEAD_W + DAY_W * 7;
+  const TEXT_MAX = DAY_W - 24;
+  const measure = document.createElement('canvas').getContext('2d');
+  // 统一排版口径后再计算行高，保证任何文字都不会被裁切
+  const laid = data.rows.map(row => {
+    const cells = row.cells.map(c => {
+      measure.font = `14px ${FONT}`;
+      const textLines = c.text ? canvasWrapText(measure, c.text, TEXT_MAX, 3) : [];
+      const planLines = c.plans.map(p => {
+        measure.font = `13px ${FONT}`;
+        const lines = canvasWrapText(measure, p.name, TEXT_MAX - 26, 2);
+        const width = Math.min(TEXT_MAX - 24, Math.max(...lines.map(l => measure.measureText(l).width)) + 10);
+        return { mark: p.mark, lines, width };
+      });
+      let h = 10;
+      if (c.cellMark) h += 26;
+      h += textLines.length * 20 + (textLines.length ? 4 : 0);
+      h += planLines.reduce((acc, p) => acc + 6 + Math.max(22, p.lines.length * 17), 0);
+      return { ...c, textLines, planLines, height: Math.max(86, h + 10) };
+    });
+    return { slot: row.slot, cells, height: Math.max(96, ...cells.map(c => c.height)) };
+  });
+  const H = PAD * 2 + TITLE_H + HEAD_H + laid.reduce((acc, r) => acc + r.height, 0);
+  const dpr = Math.min(3, Math.max(2, window.devicePixelRatio || 2));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(W * dpr);
+  canvas.height = Math.round(H * dpr);
+  const ctx = canvas.getContext('2d');
+  ctx.scale(dpr, dpr);
+  ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, W, H);
+  // 顶部标题栏
+  ctx.fillStyle = '#142b45'; ctx.fillRect(PAD, PAD, W - PAD * 2, TITLE_H);
+  ctx.fillStyle = '#ffffff'; ctx.font = `700 22px ${FONT}`; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  ctx.fillText('FitLog 课表', PAD + 18, PAD + TITLE_H / 2);
+  ctx.font = `400 14px ${FONT}`; ctx.textAlign = 'right';
+  ctx.fillText(data.label, PAD + W - PAD * 2 - 18, PAD + TITLE_H / 2);
+  let y = PAD + TITLE_H;
+  // 表头
+  ctx.fillStyle = '#eef4fb'; ctx.fillRect(PAD, y, W - PAD * 2, HEAD_H);
+  ctx.strokeStyle = '#e7ebf0'; ctx.lineWidth = 1;
+  ctx.strokeRect(PAD + 0.5, y + 0.5, W - PAD * 2 - 1, HEAD_H - 1);
+  ctx.fillStyle = '#2b4a6b'; ctx.font = `700 14px ${FONT}`; ctx.textAlign = 'center';
+  ctx.fillText('时间 / 部位', PAD + ROW_HEAD_W / 2, y + HEAD_H / 2);
+  data.dates.forEach((d, i) => {
+    const x = PAD + ROW_HEAD_W + i * DAY_W;
+    ctx.strokeRect(x + 0.5, y + 0.5, DAY_W - 1, HEAD_H - 1);
+    ctx.fillText(d.day, x + DAY_W / 2, y + HEAD_H / 2);
+  });
+  y += HEAD_H;
+  // 时段行（按用户要求不画底部部位行）
+  laid.forEach(row => {
+    const h = row.height;
+    ctx.fillStyle = '#eef4fb'; ctx.fillRect(PAD, y, ROW_HEAD_W, h);
+    ctx.strokeRect(PAD + 0.5, y + 0.5, ROW_HEAD_W - 1, h - 1);
+    ctx.fillStyle = '#2b4a6b'; ctx.font = `700 14px ${FONT}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(row.slot.label, PAD + ROW_HEAD_W / 2, y + h / 2);
+    row.cells.forEach((c, i) => {
+      const x = PAD + ROW_HEAD_W + i * DAY_W;
+      ctx.fillStyle = '#ffffff'; ctx.fillRect(x, y, DAY_W, h);
+      ctx.strokeStyle = '#e7ebf0'; ctx.strokeRect(x + 0.5, y + 0.5, DAY_W - 1, h - 1);
+      const cx = x + 10;
+      let cy = y + 10;
+      if (c.cellMark) { drawWeeklyPngMark(ctx, cx, cy, c.cellMark, 20); cy += 26; }
+      ctx.fillStyle = '#182536'; ctx.font = `14px ${FONT}`; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+      c.textLines.forEach(line => { ctx.fillText(line, cx, cy); cy += 20; });
+      if (c.textLines.length) cy += 4;
+      c.planLines.forEach(p => {
+        const top = cy;
+        drawWeeklyPngMark(ctx, cx, top, p.mark, 18);
+        const tx = cx + 24;
+        ctx.font = `13px ${FONT}`;
+        ctx.fillStyle = '#e3f0ff';
+        ctx.fillRect(tx - 4, top - 2, Math.max(24, p.width), Math.max(20, p.lines.length * 17) + 2);
+        ctx.fillStyle = '#1257a0';
+        p.lines.forEach((line, idx) => ctx.fillText(line, tx, top + idx * 17));
+        cy += 6 + Math.max(22, p.lines.length * 17);
+      });
+    });
+    y += h;
+  });
+  return canvas;
+}
+async function saveWeeklyPng() {
+  try {
+    const weekStart = await ensureWeeklyViewWeek();
+    const data = await collectWeeklyPngCells(weekStart);
+    const canvas = buildWeeklyPngCanvas(data);
+    const blob = await new Promise(resolve => {
+      if (canvas.toBlob) canvas.toBlob(resolve, 'image/png');
+      else {
+        try {
+          const parts = canvas.toDataURL('image/png').split(',');
+          const bin = atob(parts[1]);
+          const arr = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+          resolve(new Blob([arr], { type: 'image/png' }));
+        } catch (_) { resolve(null); }
+      }
+    });
+    if (!blob) { showToast('课表图片生成失败，请重试'); return; }
+    const filename = `FitLog课表_${weekStart}.png`;
+    downloadFile(filename, blob, 'image/png');
+    showToast('课表图片已保存：' + filename);
+  } catch (e) {
+    showToast('保存图片失败：' + (e?.message || '请重试'));
+  }
+}
 
 let weeklyEditingCell = null;
 let weeklyEditingPlanIds = [];
@@ -4904,6 +5083,7 @@ function setupRunnerPhase(isFirstStart = false, opts = {}) {
   // 起势准备缓冲（纯视频动作同样适用，默认 10 秒）
   if (runner.phase === 'prepare') {
     const prepSec = clampInt(exercise.prepSeconds, 0, 30, exercise.pureVideo ? 10 : 5);
+    runner.prepareQuickStart = false;
     runner.remaining = prepSec;
     runner.completedRepsInSet = 0;
     runner.leftDone = null;
@@ -5279,6 +5459,7 @@ function startCountdownLoop(mode) {
   // 只在数字变化时才写 DOM，提示音也只对当前秒播一次，不会补播一串历史滴声。
   runner.countdownDeadline = Date.now() + Math.max(0, runner.remaining) * 1000;
   runner.countdownLastSec = runner.remaining;
+  runner.countdownLastSpoken = null;
   timerHandle = setInterval(() => {
     if (!runner || runner.phase !== mode || runner.paused) {
       stopRunnerTimer();
@@ -5288,16 +5469,24 @@ function startCountdownLoop(mode) {
     if (sec === runner.countdownLastSec && sec > 0) return;
     runner.countdownLastSec = sec;
     runner.remaining = sec;
+    // v1.96（需求296）：「立即开始」快进的 4 秒缓冲里不显示 4，
+    // 首秒显示 3 并多停 1 秒（实际显示序列 3、3、2、1，共 4 秒）。
+    const quickPrepare = mode === 'prepare' && runner.prepareQuickStart === true;
+    const displaySec = quickPrepare ? Math.min(3, sec) : sec;
     const numEl = $('runnerNumber');
-    if (numEl) numEl.textContent = sec;
+    if (numEl) numEl.textContent = displaySec;
 
     // v1.54（问题189）：准备/休息倒计时全程每秒滴一声；最后 3 秒叠加原有强提示与语音报数。
     // 轻滴走 playTickCue（880Hz 短音），音色比报数的双滴更柔，避免全程刺耳。
     if ((mode === 'prepare' || mode === 'rest') && sec > 0) {
-      if (sec <= 3) {
+      if (displaySec <= 3) {
         if (mode === 'rest') playRestTickCue();
         else playBeep(760, 120, 1);
-        speakCount(String(sec));
+        // 「3」多停一秒时只报一次数，避免连喊两次「3」
+        if (runner.countdownLastSpoken !== displaySec) {
+          runner.countdownLastSpoken = displaySec;
+          speakCount(String(displaySec));
+        }
       } else {
         playTickCue();
       }
@@ -5306,6 +5495,7 @@ function startCountdownLoop(mode) {
     if (sec <= 0) {
       stopRunnerTimer();
       if (mode === 'prepare') {
+        runner.prepareQuickStart = false;
         const curEx = currentRunnerItem()?.exercise;
         runner.phase = curEx?.pureVideo ? 'video' : 'work';
         // v1.50：纯视频从准备阶段原地交接（不重建 video），倒计时结束自动播不中断
@@ -5603,9 +5793,15 @@ function renderRunner(opts = {}) {
     $('skipPrepareBtn').onclick = () => {
       // v1.46：这是真实用户手势，进入视频时可以开声音并自动全屏
       videoEnterFromGesture = true;
-      runner.phase = exercise.pureVideo ? 'video' : 'work';
-      // v1.70（问题237）：点「立即开始」切到 work 后延迟 1 秒再报数/计时（纯视频走视频阶段不受影响）
-      setupRunnerPhase(false, { fromPrepareVideo: exercise.pureVideo === true, startDelay: runner.phase === 'work' });
+      // v1.96（需求296）：点「立即开始」不再直接切训练，也不再有 1 秒「准备」停顿；
+      // 快进到 4 秒缓冲，画面从 3 开始（3 多停 1 秒 → 2 → 1），归零即直接进入训练 / 视频。
+      runner.prepareQuickStart = true;
+      runner.remaining = 4;
+      const numEl = $('runnerNumber');
+      if (numEl) numEl.textContent = '3';
+      const btn = $('skipPrepareBtn');
+      if (btn) { btn.textContent = '已开始倒计时'; btn.disabled = true; }
+      startCountdownLoop('prepare');
     };
   } else if (runner.phase === 'work') {
     if ($('completeSetBtn')) $('completeSetBtn').onclick = completeSet;
@@ -6830,6 +7026,7 @@ function bindEvents() {
   });
   $('downloadWeeklyTemplateBtn').addEventListener('click', downloadWeeklyTemplate);
   $('weeklyLandscapeBtn').addEventListener('click', toggleWeeklyLandscape);
+  $('weeklySavePngBtn').addEventListener('click', saveWeeklyPng);
   $('importWeeklyBtn').addEventListener('click', () => {
     $('weeklyImportText').value = '';
     $('weeklyImportFileDialog').value = '';
