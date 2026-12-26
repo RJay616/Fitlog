@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.96';
+const APP_VERSION = '1.97';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -4233,6 +4233,8 @@ function canvasWrapText(ctx, text, maxWidth, maxLines) {
 }
 function drawWeeklyPngMark(ctx, x, y, state, size) {
   if (state !== 'done' && state !== 'missed') return;
+  // v1.97（需求295修正）：隔离画布状态，避免 textAlign/textBaseline 污染后续课程名绘制导致歪斜
+  ctx.save();
   const r = size / 2;
   ctx.beginPath();
   ctx.arc(x + r, y + r, r, 0, Math.PI * 2);
@@ -4243,6 +4245,7 @@ function drawWeeklyPngMark(ctx, x, y, state, size) {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(state === 'done' ? '✓' : '✕', x + r, y + r + 0.5);
+  ctx.restore();
 }
 async function collectWeeklyPngCells(weekStart) {
   const schedule = await getWeeklySchedule();
@@ -4275,9 +4278,10 @@ async function collectWeeklyPngCells(weekStart) {
 }
 function buildWeeklyPngCanvas(data) {
   const FONT = '"PingFang SC","Microsoft YaHei",system-ui,sans-serif';
-  const PAD = 24, TITLE_H = 72, HEAD_H = 42, ROW_HEAD_W = 92, DAY_W = 196;
+  // v1.97（用户补充）：适当收窄列宽，让保存的 PNG 更适合手机竖屏查看
+  const PAD = 18, TITLE_H = 66, HEAD_H = 40, ROW_HEAD_W = 76, DAY_W = 148;
   const W = PAD * 2 + ROW_HEAD_W + DAY_W * 7;
-  const TEXT_MAX = DAY_W - 24;
+  const TEXT_MAX = DAY_W - 20;
   const measure = document.createElement('canvas').getContext('2d');
   // 统一排版口径后再计算行高，保证任何文字都不会被裁切
   const laid = data.rows.map(row => {
@@ -4346,12 +4350,15 @@ function buildWeeklyPngCanvas(data) {
         const top = cy;
         drawWeeklyPngMark(ctx, cx, top, p.mark, 18);
         const tx = cx + 24;
+        const boxH = Math.max(20, p.lines.length * 17);
         ctx.font = `13px ${FONT}`;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
         ctx.fillStyle = '#e3f0ff';
-        ctx.fillRect(tx - 4, top - 2, Math.max(24, p.width), Math.max(20, p.lines.length * 17) + 2);
+        ctx.fillRect(tx - 4, top - 2, Math.max(24, p.width), boxH + 4);
         ctx.fillStyle = '#1257a0';
-        p.lines.forEach((line, idx) => ctx.fillText(line, tx, top + idx * 17));
-        cy += 6 + Math.max(22, p.lines.length * 17);
+        p.lines.forEach((line, idx) => ctx.fillText(line, tx, top + 2 + idx * 17));
+        cy += 6 + Math.max(22, boxH);
       });
     });
     y += h;
@@ -4376,7 +4383,8 @@ async function saveWeeklyPng() {
       }
     });
     if (!blob) { showToast('课表图片生成失败，请重试'); return; }
-    const filename = `FitLog课表_${weekStart}.png`;
+    // v1.97（需求298）：按保存当天日期命名，而非周起始日期
+    const filename = `FitLog课表_${isoDateLocal(new Date())}.png`;
     downloadFile(filename, blob, 'image/png');
     showToast('课表图片已保存：' + filename);
   } catch (e) {
@@ -5751,7 +5759,7 @@ function renderRunner(opts = {}) {
     ${workControlsHtml}
     ${workBottomHtml}
     ${runner.phase === 'prepare'
-      ? `<div class="runner-controls"><button class="alt" id="skipPrepareBtn">立即开始</button></div>`
+      ? `<div class="runner-controls"><button class="alt" id="skipPrepareBtn">3秒倒计时</button></div>`
       : runner.phase === 'video'
         ? `<div class="runner-controls"><button class="alt" id="replayVideoBtn">重播视频</button><button class="alt" id="fullscreenVideoBtn">⛶ 全屏</button><button class="main" id="nextVideoBtn">下一个动作</button></div>`
           : runner.phase === 'rest'

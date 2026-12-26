@@ -469,6 +469,9 @@ main{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;-webkit-overfl
 .weekly-copy-last{display:inline-flex;align-items:center;gap:5px;flex:0 0 auto;font-size:11px;font-weight:700;color:#42546a;white-space:nowrap;cursor:pointer;background:#f8fafc;border:1px solid var(--line);border-radius:9px;padding:6px 9px}
 .weekly-copy-last input{width:14px;height:14px;accent-color:var(--blue);cursor:pointer;margin:0}
 .weekly-label-bar .small-btn{flex:0 0 auto}
+/* v1.97（需求299）：非横屏时「保存图片」「横屏查看」单独起一行，横屏紧凑布局仍与周次同行 */
+.weekly-view-actions{display:flex;align-items:center;gap:8px;flex:1 0 100%;justify-content:flex-end}
+.weekly-landscape-mode .weekly-view-actions{flex:0 0 auto;justify-content:flex-start}
 .weekly-table-wrap{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:8px}
 .weekly-table{width:100%;border-collapse:collapse;table-layout:fixed;min-width:880px;font-size:11px}
 .weekly-table th,.weekly-table td{border:1px solid var(--line);padding:6px 4px;vertical-align:top;text-align:left}
