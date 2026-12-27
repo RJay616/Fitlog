@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.97';
+const APP_VERSION = '1.98';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -569,9 +569,10 @@ function checkinNameOf(s) {
   return [s.planName, s.checkin && s.checkin.name].filter(Boolean).join(' ');
 }
 const WEEKLY_TEXT_MATCH_RULES = [
-  // v1.67（问题229）：旧打卡数据可能只有 planName='跑步打卡' 而没有 checkinType，
-  // 原来只认 checkinType==='run' 会漏识别；同时兼容 run/jog 英文写法。
-  { words: ['跑', 'run', 'jog'], test: s => s.checkinType === 'run' || checkinNameOf(s).includes('跑步') },
+  // v1.98（需求301）：文字跑步格只认「人工跑步打卡」——kind==='checkin' 且为跑步打卡；
+  // APP 内做的课程（如「跑步热身」，名称含「跑步」但无 kind:'checkin'）不再把跑步格带成已完成。
+  // 兼容 v1.67 之前的旧打卡数据：只有 planName='跑步打卡' 而没有 checkinType 也算人工跑步打卡。
+  { words: ['跑', 'run', 'jog'], test: s => s.kind === 'checkin' && (s.checkinType === 'run' || checkinNameOf(s).includes('跑步打卡')) },
   { words: ['瑜伽'], test: s => checkinNameOf(s).includes('瑜伽') },
   { words: ['游泳'], test: s => checkinNameOf(s).includes('游泳') },
   { words: ['跳绳'], test: s => checkinNameOf(s).includes('跳绳') },
@@ -597,6 +598,13 @@ function weeklyCellDoneState(cell, dateStr, slotKey, sessions) {
   try {
     daySessions = (sessions || []).filter(s => sessionLocalDate(s) === dateStr); // v1.68（问题235）：优先 localDate
   } catch (_) { daySessions = []; }
+  // v1.98（需求302）：纯文字「休息」格不因当天做了运动而打钩——
+  // 当天有任意训练记录反而说明没按计划休息，打红叉；没做运动则保持无标记（pending）。
+  // 用 !weeklyCellFixedPlanIds(cell).length 兼容「休息格被训练自动反写课程」的情况：
+  // 反写的课程是临时 autoPlanIds，不算固定关联课程，仍按休息格判叉。
+  if (String(cell.text || '').trim() === '休息' && !weeklyCellFixedPlanIds(cell).length) {
+    return daySessions.length > 0 ? 'missed' : 'pending';
+  }
   let done;
   // v1.69（问题236）：只有「固定课程」才按 planId 判定。临时反写课程（autoPlanIds）
   // 不参与整格判定——否则早上训练反写进「跑步」文字格后，整格勾会被改成只认课程 ID，
