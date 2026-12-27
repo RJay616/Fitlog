@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.98';
+const APP_VERSION = '1.99';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -598,12 +598,19 @@ function weeklyCellDoneState(cell, dateStr, slotKey, sessions) {
   try {
     daySessions = (sessions || []).filter(s => sessionLocalDate(s) === dateStr); // v1.68（问题235）：优先 localDate
   } catch (_) { daySessions = []; }
-  // v1.98（需求302）：纯文字「休息」格不因当天做了运动而打钩——
-  // 当天有任意训练记录反而说明没按计划休息，打红叉；没做运动则保持无标记（pending）。
+  // v1.99（需求302修正）：纯文字「休息」格按「同一天、同一时段」单独判定——
+  // 该时段内有任意运动记录（APP 训练或人工打卡）说明没按计划休息，打红叉 ✕；
+  // 该时段内没有运动则说明休息到位，打绿勾 ✓（即使该时段/当天已过去也是 ✓）。
+  // 时段口径沿用 autoWriteSessionToWeekly 的 weeklySlotOfHour：
+  // 12 点前上午 / 12:00–18:59 下午 / 19 点起晚上；只认记录开始时间所属时段。
   // 用 !weeklyCellFixedPlanIds(cell).length 兼容「休息格被训练自动反写课程」的情况：
-  // 反写的课程是临时 autoPlanIds，不算固定关联课程，仍按休息格判叉。
+  // 反写的课程是临时 autoPlanIds，不算固定关联课程，仍按休息格判。
   if (String(cell.text || '').trim() === '休息' && !weeklyCellFixedPlanIds(cell).length) {
-    return daySessions.length > 0 ? 'missed' : 'pending';
+    const slotHasExercise = daySessions.some(s => {
+      const started = new Date(s.startedAt);
+      return !isNaN(started.getTime()) && weeklySlotOfHour(started.getHours()) === slotKey;
+    });
+    return slotHasExercise ? 'missed' : 'done';
   }
   let done;
   // v1.69（问题236）：只有「固定课程」才按 planId 判定。临时反写课程（autoPlanIds）
