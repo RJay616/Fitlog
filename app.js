@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.99';
+const APP_VERSION = '1.100';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -598,14 +598,19 @@ function weeklyCellDoneState(cell, dateStr, slotKey, sessions) {
   try {
     daySessions = (sessions || []).filter(s => sessionLocalDate(s) === dateStr); // v1.68（问题235）：优先 localDate
   } catch (_) { daySessions = []; }
-  // v1.99（需求302修正）：纯文字「休息」格按「同一天、同一时段」单独判定——
-  // 该时段内有任意运动记录（APP 训练或人工打卡）说明没按计划休息，打红叉 ✕；
-  // 该时段内没有运动则说明休息到位，打绿勾 ✓（即使该时段/当天已过去也是 ✓）。
-  // 时段口径沿用 autoWriteSessionToWeekly 的 weeklySlotOfHour：
-  // 12 点前上午 / 12:00–18:59 下午 / 19 点起晚上；只认记录开始时间所属时段。
+  // v1.99（需求302修正）+ v1.100（需求303）：纯文字「休息」格按「同一天、同一时段」单独判定，
+  // 且必须等该时段结束后才出结果；未到时段保持 pending（空标记），不再提前打钩。
+  // 时段结束门槛：上午 12:00、下午 19:00、晚上当天 23:59:59（与 weeklySlotOfHour 口径一致）。
+  // 时段内有任意运动记录（APP 训练或人工打卡）说明没按计划休息 → 红叉 ✕；
+  // 该时段没有运动则说明休息到位 → 绿勾 ✓。
   // 用 !weeklyCellFixedPlanIds(cell).length 兼容「休息格被训练自动反写课程」的情况：
   // 反写的课程是临时 autoPlanIds，不算固定关联课程，仍按休息格判。
   if (String(cell.text || '').trim() === '休息' && !weeklyCellFixedPlanIds(cell).length) {
+    const slotEndHour = slotKey === 'morning' ? 12 : (slotKey === 'afternoon' ? 19 : 24);
+    const slotEnd = slotEndHour === 24
+      ? new Date(`${dateStr}T23:59:59`).getTime()
+      : new Date(`${dateStr}T${String(slotEndHour).padStart(2, '0')}:00:00`).getTime();
+    if (Date.now() < slotEnd) return 'pending';
     const slotHasExercise = daySessions.some(s => {
       const started = new Date(s.startedAt);
       return !isNaN(started.getTime()) && weeklySlotOfHour(started.getHours()) === slotKey;
@@ -4380,6 +4385,19 @@ function buildWeeklyPngCanvas(data) {
   });
   return canvas;
 }
+// v1.100（需求304）：文件名按「保存当天日期 + 时分」，同一分钟内再次保存自动追加 _2/_3，
+// 避免 Android 下载管理器因同名文件拒绝后续保存；序号存 sessionStorage，刷新页面也不撞名。
+function nextWeeklyPngFilename(now = new Date()) {
+  const stamp = `${isoDateLocal(now)}_${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;
+  try {
+    const prev = JSON.parse(sessionStorage.getItem('fitlogWeeklyPngSeq') || 'null');
+    const seq = prev && prev.stamp === stamp ? (Number(prev.n) || 0) + 1 : 1;
+    sessionStorage.setItem('fitlogWeeklyPngSeq', JSON.stringify({ stamp, n: seq }));
+    return seq === 1 ? `FitLog课表_${stamp}.png` : `FitLog课表_${stamp}_${seq}.png`;
+  } catch (_) {
+    return `FitLog课表_${stamp}_${Date.now() % 100000}.png`;
+  }
+}
 async function saveWeeklyPng() {
   try {
     const weekStart = await ensureWeeklyViewWeek();
@@ -4398,8 +4416,8 @@ async function saveWeeklyPng() {
       }
     });
     if (!blob) { showToast('课表图片生成失败，请重试'); return; }
-    // v1.97（需求298）：按保存当天日期命名，而非周起始日期
-    const filename = `FitLog课表_${isoDateLocal(new Date())}.png`;
+    // v1.100（需求304）：按保存当天日期+时分命名，同分钟多次保存自动加序号
+    const filename = nextWeeklyPngFilename();
     downloadFile(filename, blob, 'image/png');
     showToast('课表图片已保存：' + filename);
   } catch (e) {
@@ -6374,8 +6392,8 @@ function downloadFile(filename, content, mime) {
   a.download = filename;
   document.body.appendChild(a);
   a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  // v1.100（需求304）：Android WebView 下载可能慢于 1.5 秒，延后释放链接与移除节点，避免第二次保存失败
+  setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 10000);
 }
 
 async function exportJson() {
