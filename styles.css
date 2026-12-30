@@ -114,16 +114,17 @@ main{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;-webkit-overfl
 .tp-sec-stepper input{width:56px}
 .selected-plan-inputs .stepper,.qc-stepper{display:inline-grid;width:100%;grid-template-columns:1fr 24px}
 .selected-plan-inputs .stepper input,.qc-stepper input{width:auto;min-width:0}
-.shortcut-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:8px 0 12px}
-.shortcut-cell{position:relative;background:#fff;border:1px solid var(--line);border-radius:10px;min-height:42px;display:flex;align-items:center;justify-content:center}
+/* v2.01（需求307）：8 个小格子固定四等分，长课程名不撑破格子、不把格子挤出屏幕 */
+.shortcut-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin:8px 0 12px;width:100%;max-width:100%}
+.shortcut-cell{position:relative;min-width:0;width:100%;height:44px;min-height:44px;box-sizing:border-box;overflow:hidden;background:#fff;border:1px solid var(--line);border-radius:10px;display:flex;align-items:center;justify-content:center}
 /* v1.78（需求265）：去掉右上角 ✎，整格可点即弹选择框；主按钮占满整格 */
-.shortcut-main{width:100%;height:42px;border:0;background:transparent;font-size:12px;color:#2c4a6b;padding:2px 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
+.shortcut-main{display:block;width:100%;max-width:100%;min-width:0;height:42px;box-sizing:border-box;border:0;background:transparent;font-size:12px;color:#2c4a6b;padding:2px 8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer}
 .shortcut-cell.empty .shortcut-main{color:#93a9c2;font-size:16px}
 .shortcut-main:active{background:#f2f7fd}
 /* v1.82（需求274/275）：已绑定格子右上角 ✎ 角标，点它换绑/清空；主体点击查看/编辑 */
 .shortcut-corner{position:absolute;top:1px;right:2px;z-index:2;width:20px;height:20px;line-height:18px;padding:0;border:0;background:transparent;color:#9bb0c7;font-size:12px;cursor:pointer;border-radius:5px}
 .shortcut-corner:active{background:#e3eefb;color:#2c4a6b}
-.shortcut-cell:not(.empty) .shortcut-main{padding-right:22px}
+.shortcut-cell:not(.empty) .shortcut-main{padding-left:5px;padding-right:20px}
 .shortcut-options{display:flex;flex-wrap:wrap;gap:8px;max-height:50vh;overflow:auto}
 .shortcut-option{border:1px solid var(--line);background:#f5f8fc;color:#2c4a6b;border-radius:8px;padding:8px 11px;font-size:13px;cursor:pointer}
 .tag{display:inline-block;white-space:nowrap;flex-shrink:0;background:#eef3fa;color:#4d6682;border-radius:20px;padding:4px 8px;font-size:10px;margin:0 4px 5px 0}

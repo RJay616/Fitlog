@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '1.100';
+const APP_VERSION = '2.01';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -2734,6 +2734,23 @@ async function renderShortcutGrid(kind) {
       + `<button type="button" class="shortcut-main" data-shortcut-open="${kind}:${i}" title="点击${kind === 'plans' ? '查看课程' : '编辑动作'}">${escapeHtml(label)}</button>`
       + `<button type="button" class="shortcut-corner" data-shortcut-edit="${kind}:${i}" title="换绑或清空此格">✎</button></div>`;
   }).join('');
+  // v2.01（需求307）：按父容器真实宽度缩放长名称字号，避免课程名把固定格子挤出屏幕
+  fitShortcutLabels(wrap);
+}
+// v2.01（需求307）：8 个小格子尺寸固定四等分，名称过长时逐档缩小字号（最小 8px，仍放不下才省略号）
+function fitShortcutLabels(wrap) {
+  if (!wrap) return;
+  wrap.querySelectorAll('.shortcut-main').forEach(btn => {
+    btn.style.fontSize = '';
+    const text = (btn.textContent || '').trim();
+    if (!text || text === '＋' || btn.classList.contains('empty')) return;
+    let size = 12;
+    btn.style.fontSize = size + 'px';
+    while (size > 8 && btn.scrollWidth > btn.clientWidth) {
+      size = Math.max(8, size - 0.5);
+      btn.style.fontSize = size + 'px';
+    }
+  });
 }
 async function renderShortcutGrids() {
   await renderShortcutGrid('plans');
@@ -4095,7 +4112,11 @@ function pipPhaseText() {
   if (!runner) return { kicker: '未训练', name: 'FitLog', num: '—', sub: '' };
   const item = currentRunnerItem();
   const ex = item ? item.exercise : null;
-  const kicker = `${runner.index + 1}/${runner.items.length} · 第${runner.setIndex}/${item ? item.sets : '?'}组${isSplitSide(ex) ? (runner.sideStage === 'right' ? ' · 右侧' : ' · 左侧') : ''}`;
+  // v2.01（需求305/306）：休息阶段侧别同样按「接下来要做的那一侧」显示
+  const sideTag = runner.phase === 'rest'
+    ? (runnerRestSideLabel() ? ` · ${runnerRestSideLabel()}` : '')
+    : (isSplitSide(ex) ? (runner.sideStage === 'right' ? ' · 右侧' : ' · 左侧') : '');
+  const kicker = `${runner.index + 1}/${runner.items.length} · 第${runner.setIndex}/${item ? item.sets : '?'}组${sideTag}`;
   const name = ex ? ex.name : '';
   let num = '', sub = '';
   if (runner.phase === 'work') {
@@ -5062,6 +5083,16 @@ function isSingleTraining() {
 function isSplitSide(exercise) {
   return Boolean(exercise?.leftRight) || exercise?.type === 'side';
 }
+// v2.01（需求305/306）：休息界面按「接下来要做的那一侧」显示侧别前缀。
+// 左侧做完进入切换休息 → 显示「右侧」；右侧做完进入组间/动作间休息 → 不再显示「右侧」；
+// 若下一项是分左右侧动作（含同动作下一组从左侧重新开始）→ 显示「左侧」。
+function runnerRestSideLabel() {
+  if (!runner || runner.phase !== 'rest') return '';
+  if (runner.restKind === 'switch') return '右侧';
+  const adv = runner.pendingAdvance;
+  const nextEx = adv ? runner.items[adv.index]?.exercise : null;
+  return nextEx && isSplitSide(nextEx) ? '左侧' : '';
+}
 const SIDE_SWITCH_SECONDS = 20;
 
 function setupRunnerPhase(isFirstStart = false, opts = {}) {
@@ -5222,7 +5253,9 @@ function setupRunnerPhase(isFirstStart = false, opts = {}) {
         const nextName = runner.pendingAdvance
           ? (runner.items[runner.pendingAdvance.index]?.exercise?.name || '下一动作')
           : '下一动作';
-        speak(`本组完成，休息${runner.remaining}秒，接下来是${nextName}。`, true, 'key');
+        // v2.01（需求305）：下一项是左右侧动作时，播报也带上「左侧」
+        const nextSide = runnerRestSideLabel();
+        speak(`本组完成，休息${runner.remaining}秒，接下来是${nextSide || ''}${nextName}。`, true, 'key');
       }
     };
     if (iosVideoRest) {
@@ -5673,9 +5706,12 @@ function renderRunner(opts = {}) {
   const hasTempo = Array.isArray(exercise.tempoPhases) && exercise.tempoPhases.length > 0;
   const currentPhase = hasTempo ? exercise.tempoPhases[runner.tempoIndex] : null;
   const split = isSplitSide(exercise);
-  const sideBadge = split
-    ? `<span class="side-badge">${runner.sideStage === 'right' ? '右侧' : '左侧'}</span>`
-    : '';
+  // v2.01（需求305/306）：休息界面的侧别按「接下来要做的那一侧」算，
+  // 不再沿用当前动作的 sideStage（否则左→右切换休息仍显示左侧、右侧练完休息仍挂着右侧）。
+  const restSide = runnerRestSideLabel();
+  const sideBadge = runner.phase === 'rest'
+    ? (restSide ? `<span class="side-badge">${restSide}</span>` : '')
+    : (split ? `<span class="side-badge">${runner.sideStage === 'right' ? '右侧' : '左侧'}</span>` : '');
 
   // 工作阶段（有节拍）：彩色圆内只放节拍描述汉字；倒计时与暂停/停止放到页面最下方
   let centerHtml = '';
@@ -5702,7 +5738,9 @@ function renderRunner(opts = {}) {
     const nextName = runner.pendingAdvance
       ? (runner.items[runner.pendingAdvance.index]?.exercise.name || '下一动作')
       : '下一组';
-    const title = isSwitch ? '切换休息 · 准备做右侧' : `组间休息 · 下一项：${nextName}`;
+    const title = isSwitch
+      ? '切换休息 · 准备做右侧'
+      : `组间休息 · 下一项：${restSide || ''}${nextName}`;
     // v1.70（问题236）：在「放松呼吸」上方加一行下一组的次数/节拍
     // v1.71（需求240）：去掉「下一组：」前缀与冒号，直接显示「12次/组·下3停1撑1」
     const nextSummary = restNextSetSummary();
@@ -5832,6 +5870,18 @@ function renderRunner(opts = {}) {
 
   if (runner.phase === 'prepare') {
     $('skipPrepareBtn').onclick = () => {
+      const curEx = currentRunnerItem()?.exercise;
+      // v2.01（需求304）：第一次点「3秒倒计时」进入 3-2-1 缓冲，按钮变为「立即开始」且保持可点；
+      // 再点一下立刻跳过倒计时，直接进入计时训练 / 视频。
+      if (runner.prepareQuickStart === true) {
+        stopRunnerTimer();
+        runner.prepareQuickStart = false;
+        runner.remaining = 0;
+        if (!curEx?.pureVideo) videoEnterFromGesture = false;
+        runner.phase = curEx?.pureVideo ? 'video' : 'work';
+        setupRunnerPhase(false, { fromPrepareVideo: curEx?.pureVideo === true });
+        return;
+      }
       // v1.46：这是真实用户手势，进入视频时可以开声音并自动全屏
       videoEnterFromGesture = true;
       // v1.96（需求296）：点「立即开始」不再直接切训练，也不再有 1 秒「准备」停顿；
@@ -5841,7 +5891,7 @@ function renderRunner(opts = {}) {
       const numEl = $('runnerNumber');
       if (numEl) numEl.textContent = '3';
       const btn = $('skipPrepareBtn');
-      if (btn) { btn.textContent = '已开始倒计时'; btn.disabled = true; }
+      if (btn) { btn.textContent = '立即开始'; btn.disabled = false; }
       startCountdownLoop('prepare');
     };
   } else if (runner.phase === 'work') {
@@ -7602,6 +7652,11 @@ async function init() {
   // v1.93（需求289）：外壳高度跟随可视视口；软键盘弹出/收起时重排编辑弹窗
   syncAppShellHeight();
   window.addEventListener('resize', syncAppShellHeight);
+  // v2.01（需求307）：横竖屏切换时按新宽度重新缩放 8 个快捷格子的字号
+  window.addEventListener('resize', () => {
+    fitShortcutLabels($('planShortcutGrid'));
+    fitShortcutLabels($('exerciseShortcutGrid'));
+  });
   if (window.visualViewport) {
     const onViewportChange = () => {
       syncAppShellHeight();
