@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '2.01';
+const APP_VERSION = '2.03';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -177,7 +177,7 @@ const RUNNER_SNAPSHOT_KEY = 'fitlog-runner-snapshot';
 const SESSION_FLAG_KEY = 'fitlog-session-active';
 
 // 课程编辑器临时状态
-let draftPlanItems = []; // [{ exerciseId, sets, target, restSeconds }]
+let draftPlanItems = []; // [{ exerciseId, sets, target, restSeconds, weight }] v2.03 新增 weight（kg，0=自重）
 // 动作详情弹窗当前状态
 let activeDetailExerciseId = null;
 let activeDetailTab = 'info';
@@ -598,24 +598,26 @@ function weeklyCellDoneState(cell, dateStr, slotKey, sessions) {
   try {
     daySessions = (sessions || []).filter(s => sessionLocalDate(s) === dateStr); // v1.68（问题235）：优先 localDate
   } catch (_) { daySessions = []; }
-  // v1.99（需求302修正）+ v1.100（需求303）：纯文字「休息」格按「同一天、同一时段」单独判定，
-  // 且必须等该时段结束后才出结果；未到时段保持 pending（空标记），不再提前打钩。
-  // 时段结束门槛：上午 12:00、下午 19:00、晚上当天 23:59:59（与 weeklySlotOfHour 口径一致）。
-  // 时段内有任意运动记录（APP 训练或人工打卡）说明没按计划休息 → 红叉 ✕；
-  // 该时段没有运动则说明休息到位 → 绿勾 ✓。
+  // v1.99（需求302修正）+ v1.100（需求303）+ v2.02：纯文字「休息」格按「同一天、同一时段」单独判定。
+  // 时段口径沿用 weeklySlotOfHour：12 点前上午 / 12:00–18:59 下午 / 19 点起晚上；日期优先 localDate。
+  // v2.02 拆分判定门槛：
+  //  - 该时段已有「已保存」的运动记录（APP 训练结束保存或人工打卡保存，sessions 里才有）→ 立即红叉 ✕，
+  //    不必等时段结束；半途退出未保存不会写入 sessions，因此不会误打叉。
+  //  - 该时段还没有运动记录 → 必须等该时段结束（上午 12:00、下午 19:00、晚上 23:59:59）才打绿勾 ✓，
+  //    未到时段 / 未来日期保持 pending（空标记），保留 v1.100「用上周课表不提前打钩」的机制。
   // 用 !weeklyCellFixedPlanIds(cell).length 兼容「休息格被训练自动反写课程」的情况：
   // 反写的课程是临时 autoPlanIds，不算固定关联课程，仍按休息格判。
   if (String(cell.text || '').trim() === '休息' && !weeklyCellFixedPlanIds(cell).length) {
-    const slotEndHour = slotKey === 'morning' ? 12 : (slotKey === 'afternoon' ? 19 : 24);
-    const slotEnd = slotEndHour === 24
-      ? new Date(`${dateStr}T23:59:59`).getTime()
-      : new Date(`${dateStr}T${String(slotEndHour).padStart(2, '0')}:00:00`).getTime();
-    if (Date.now() < slotEnd) return 'pending';
     const slotHasExercise = daySessions.some(s => {
       const started = new Date(s.startedAt);
       return !isNaN(started.getTime()) && weeklySlotOfHour(started.getHours()) === slotKey;
     });
-    return slotHasExercise ? 'missed' : 'done';
+    if (slotHasExercise) return 'missed';
+    const slotEndHour = slotKey === 'morning' ? 12 : (slotKey === 'afternoon' ? 19 : 24);
+    const slotEnd = slotEndHour === 24
+      ? new Date(`${dateStr}T23:59:59`).getTime()
+      : new Date(`${dateStr}T${String(slotEndHour).padStart(2, '0')}:00:00`).getTime();
+    return Date.now() < slotEnd ? 'pending' : 'done';
   }
   let done;
   // v1.69（问题236）：只有「固定课程」才按 planId 判定。临时反写课程（autoPlanIds）
@@ -748,8 +750,9 @@ function restNextSetSummary() {
   const target = item.target || (ex && ex.defaultTarget && ex.defaultTarget.target) || '';
   if (!target) return '';
   const tempo = tempoToString(ex && ex.tempoPhases);
-  // v1.71（需求240）：分隔符由「，」改为「·」，直接显示「12次/组·下3停1撑1」
-  return `${target}${unit}/组${tempo ? '·' + tempo : ''}`;
+  // v2.03（需求314）：起势准备与休息预告下一组时一并显示重量（0 显示「自重」）
+  // v1.71（需求240）：分隔符由「，」改为「·」，直接显示「12次/组·自重·下3停1撑1」
+  return `${target}${unit}/组·${itemWeightLabel(item)}${tempo ? '·' + tempo : ''}`;
 }
 function defaultTempoForType(type) {
   if (type === 'time') return [beat('稳', 4, 'h'), beat('吸', 3, 'i'), beat('呼', 3, 'e')];
@@ -3076,6 +3079,27 @@ function exportBodyDetailCsv() {
 
 const fmtPlainNum = value => value == null || value === '' ? '—' : String(Number(value));
 
+// v2.03（需求311/312/314）：动作重量参数，单位 kg，0 表示自重。
+// 课程动作项 item.weight 为每个动作独立设置；缺失（旧数据）按 0 处理。
+function normalizeWeight(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(999, Math.round(n * 100) / 100);
+}
+function weightLabel(value) {
+  const n = normalizeWeight(value);
+  return n > 0 ? `${String(n)}kg` : '自重';
+}
+// 课程项/训练项的重量展示：纯视频动作沿用视频自身的负重统计口径，其余取 item.weight
+function itemWeightLabel(item) {
+  const ex = item?.exercise;
+  if (ex?.pureVideo) {
+    const vs = ex.videoStats || {};
+    return vs.weightMode === 'weighted' ? `负重 ${fmtPlainNum(vs.weightKg ?? 0)}kg` : '自重';
+  }
+  return weightLabel(item?.weight);
+}
+
 // 关联到训练记录的心情：按 sessionId 取最早一条（一次训练只记一次）
 async function buildSessionMoodMap() {
   const notes = await getAll('moodNotes');
@@ -3100,7 +3124,7 @@ function sessionCardHtml(s, moodMap = null) {
     const mins = fmtPlainNum(c.minutes ?? Math.round((s.durationSeconds || 0) / 60));
     const meta = s.checkinType === 'run'
       ? `${mins} 分钟 · ${fmtPlainNum(c.distanceKm)} 公里${c.heartRate ? ` · 心率 ${c.heartRate}` : ''}`
-      : `${fmtPlainNum(c.sets)} 组 × ${fmtPlainNum(c.reps)} 次 · ${mins} 分钟`;
+      : `${fmtPlainNum(c.sets)} 组 × ${fmtPlainNum(c.reps)} 次 · ${mins} 分钟 · ${weightLabel(c.weightKg)}`;
     const detail = s.checkinType === 'run'
       ? `身高 ${fmtBodyNum(c.height)}cm · 体重 ${fmtBodyNum(c.weight)}kg`
       : escapeHtml(c.note || '自定义运动打卡');
@@ -3891,7 +3915,8 @@ function buildPlanDetailHtml(items, exerciseMap, trainedCount) {
         const ex = exerciseMap.get(item.exerciseId);
         const name = ex ? ex.name : '已删除动作';
         const secs = estimatePlanItemSeconds(item, ex);
-        const detail = `${item.sets} 组 × ${item.target} ${ex?.type === 'time' ? '秒' : '次'} · 组间休息 ${item.restSeconds} 秒 · 约 ${Math.max(1, Math.round(secs / 60))} 分钟`;
+        // v2.03（需求312）：查看界面也显示本次重量，0 显示「自重」
+        const detail = `${item.sets} 组 × ${item.target} ${ex?.type === 'time' ? '秒' : '次'} · ${itemWeightLabel(item)} · 组间休息 ${item.restSeconds} 秒 · 约 ${Math.max(1, Math.round(secs / 60))} 分钟`;
         return `<div class="plan-detail-row"><b>${idx + 1}. ${escapeHtml(name)}</b><small>${escapeHtml(detail)}</small></div>`;
       }).join('')
     : '<div class="empty-state">这个课程还没有添加动作。</div>';
@@ -4419,6 +4444,9 @@ function nextWeeklyPngFilename(now = new Date()) {
     return `FitLog课表_${stamp}_${Date.now() % 100000}.png`;
   }
 }
+// v2.03（需求310）：连续自动下载会被 Android 浏览器/PWA 拦截（只放出第一张），
+// 改为生成后先在应用内弹窗预览，用户长按图片保存到相册；弹窗保留「直接下载」按钮作备用。
+let weeklyPngPreviewState = null;
 async function saveWeeklyPng() {
   try {
     const weekStart = await ensureWeeklyViewWeek();
@@ -4439,8 +4467,13 @@ async function saveWeeklyPng() {
     if (!blob) { showToast('课表图片生成失败，请重试'); return; }
     // v1.100（需求304）：按保存当天日期+时分命名，同分钟多次保存自动加序号
     const filename = nextWeeklyPngFilename();
-    downloadFile(filename, blob, 'image/png');
-    showToast('课表图片已保存：' + filename);
+    const dataUrl = canvas.toDataURL('image/png');
+    weeklyPngPreviewState = { blob, filename };
+    const img = $('weeklyPngPreviewImg');
+    if (img) img.src = dataUrl;
+    const hint = $('weeklyPngHint');
+    if (hint) hint.textContent = `长按下方图片保存到相册（${filename}）；若长按没有弹出保存菜单，可点下方「直接下载」。`;
+    openDialog('weeklyPngDialog');
   } catch (e) {
     showToast('保存图片失败：' + (e?.message || '请重试'));
   }
@@ -4539,7 +4572,8 @@ async function openPlanEditor(plan = null) {
     exerciseId: i.exerciseId,
     sets: clampInt(i.sets, 1, 20, 3),
     target: clampInt(i.target, 1, 999, 12),
-    restSeconds: clampInt(i.restSeconds, 0, 600, 45)
+    restSeconds: clampInt(i.restSeconds, 0, 600, 45),
+    weight: normalizeWeight(i.weight) // v2.03（需求311）：旧课程无重量字段按 0（自重）
   }));
 
   await renderPlanEditorLists();
@@ -4576,6 +4610,7 @@ async function renderPlanEditorLists() {
             <label>组数<span class="stepper sel-stepper"><button type="button" data-step-btn="-1" title="减少一组">−</button><input type="number" min="1" max="20" class="sel-sets" value="${item.sets}"><button type="button" data-step-btn="1" title="增加一组">＋</button></span></label>
             <label>次数/秒<span class="stepper sel-stepper"><button type="button" data-step-btn="-1" title="减少">−</button><input type="number" min="1" max="999" class="sel-target" value="${item.target}"><button type="button" data-step-btn="1" title="增加">＋</button></span></label>
             <label>休息(秒)<span class="stepper sel-stepper"><button type="button" data-step-btn="-5" title="减少5秒">−</button><input type="number" min="0" max="600" class="sel-rest" value="${item.restSeconds}"><button type="button" data-step-btn="5" title="增加5秒">＋</button></span></label>
+            <label>重量(kg)<span class="stepper sel-stepper"><button type="button" data-step-btn="-0.5" title="减少0.5kg">−</button><input type="number" min="0" max="999" step="0.5" class="sel-weight" value="${normalizeWeight(item.weight)}" inputmode="decimal" title="0 表示自重"><button type="button" data-step-btn="0.5" title="增加0.5kg">＋</button></span></label>
           </div>
         </div>
       `;
@@ -4603,6 +4638,7 @@ function syncDraftItemsFromDom() {
     draftPlanItems[idx].sets = clampInt(card.querySelector('.sel-sets')?.value, 1, 20, 3);
     draftPlanItems[idx].target = clampInt(card.querySelector('.sel-target')?.value, 1, 999, 12);
     draftPlanItems[idx].restSeconds = clampInt(card.querySelector('.sel-rest')?.value, 0, 600, 45);
+    draftPlanItems[idx].weight = normalizeWeight(card.querySelector('.sel-weight')?.value); // v2.03（需求311）
   });
 }
 
@@ -4636,7 +4672,7 @@ async function handleQuickCustomExerciseForPlan() {
     builtIn: false
   };
   await put('exercises', newEx);
-  draftPlanItems.push({ exerciseId: newEx.id, sets, target, restSeconds });
+  draftPlanItems.push({ exerciseId: newEx.id, sets, target, restSeconds, weight: 0 });
   $('qcName').value = '';
   $('qcCue').value = '';
   await renderPlanEditorLists();
@@ -4700,7 +4736,7 @@ function runnerSnapshotData() {
     paused: true,
     session: runner.session,
     // 保存动作项参数：单动作训练没有对应课程，恢复时直接据此重建
-    items: (runner.items || []).map(i => ({ exerciseId: i.exerciseId, sets: i.sets, target: i.target, restSeconds: i.restSeconds })),
+    items: (runner.items || []).map(i => ({ exerciseId: i.exerciseId, sets: i.sets, target: i.target, restSeconds: i.restSeconds, weight: normalizeWeight(i.weight) })),
     pausedAt: nowIso()
   };
 }
@@ -5040,6 +5076,7 @@ async function openSingleTrainDialog(id) {
   $('singleRest').value = clampInt(ex.defaultTarget?.restSeconds, 0, 600, 40);
   // v1.77（需求5）：默认次数取动作设置，参数一变就实时算预计用时
   $('singleTarget').value = clampInt(ex.defaultTarget?.target, 1, 9999, isTime ? 30 : 12);
+  if ($('singleWeight')) $('singleWeight').value = normalizeWeight(ex.defaultTarget?.weight ?? 0); // v2.03（需求311）
   updateSingleEstimate(ex);
   openDialog('singleTrainDialog');
 }
@@ -5066,7 +5103,8 @@ async function startSingleTraining() {
   const sets = clampInt($('singleSets').value, 1, 99, 1);
   const target = clampInt($('singleTarget').value, 1, 9999, 12);
   const restSeconds = clampInt($('singleRest').value, 0, 600, 40);
-  const items = [{ exerciseId: ex.id, sets, target, restSeconds, exercise: ex }];
+  const weight = normalizeWeight($('singleWeight')?.value); // v2.03（需求311）
+  const items = [{ exerciseId: ex.id, sets, target, restSeconds, weight, exercise: ex }];
   closeDialog('singleTrainDialog');
   await launchRunner(`single:${ex.id}`, `${ex.name}（单动作）`, items);
 }
@@ -5609,7 +5647,7 @@ function openRemainingPreview() {
     if (from > it.sets) return;
     const count = it.sets - from + 1;
     totalSets += count;
-    rows.push(`<div class="rp-row"><b>${escapeHtml(it.exercise?.name || '已删除动作')}</b><small>${count} 组${count < it.sets ? `（第 ${from}–${it.sets} 组）` : ''}</small></div>`);
+    rows.push(`<div class="rp-row"><b>${escapeHtml(it.exercise?.name || '已删除动作')}</b><small>${count} 组${count < it.sets ? `（第 ${from}–${it.sets} 组）` : ''} · ${escapeHtml(itemWeightLabel(it))}</small></div>`);
   });
   const overlay = document.createElement('div');
   overlay.id = 'runnerRemainingPreview';
@@ -5798,15 +5836,17 @@ function renderRunner(opts = {}) {
         <div class="runner-inputs">${
           split
             ? `<label>左侧次数<input id="actualLeft" type="number" min="0" max="9999" value="${defaultVal}" inputmode="numeric"></label><label>右侧次数<input id="actualRight" type="number" min="0" max="9999" value="${defaultVal}" inputmode="numeric"></label>`
-            : `<label>${exercise.type === 'time' ? '完成时长（秒）' : '完成次数'}<input id="actualValue" type="number" min="0" max="9999" value="${defaultVal}" inputmode="numeric"></label><label>重量（kg）<input id="actualWeight" type="number" min="0" max="9999" step="0.5" value="${exercise.defaultTarget?.weight ?? 0}" inputmode="decimal"></label>`
+            : `<label>${exercise.type === 'time' ? '完成时长（秒）' : '完成次数'}<input id="actualValue" type="number" min="0" max="9999" value="${defaultVal}" inputmode="numeric"></label><label>重量（kg）<input id="actualWeight" type="number" min="0" max="9999" step="0.5" value="${normalizeWeight(item.weight)}" inputmode="decimal"></label>`
         }</div>
         <div class="runner-controls"><button class="main" id="completeSetBtn">完成本组</button></div>
       `;
     }
   }
 
+  // v2.03（需求314）：当前训练动作也显示重量（休息阶段由下一项预告里显示）
+  const kickerWeight = runner.phase !== 'rest' ? ` <span class="runner-weight-tag">${escapeHtml(itemWeightLabel(item))}</span>` : '';
   $('runnerBody').innerHTML = `
-    <div class="runner-kicker">动作 ${runner.index + 1} / ${runner.items.length} · ${isPureVideo ? `纯视频跟练 · 第 ${runner.setIndex} / ${item.sets} 组` : `第 ${runner.setIndex} / ${item.sets} 组`}</div>
+    <div class="runner-kicker">动作 ${runner.index + 1} / ${runner.items.length} · ${isPureVideo ? `纯视频跟练 · 第 ${runner.setIndex} / ${item.sets} 组` : `第 ${runner.setIndex} / ${item.sets} 组`}${kickerWeight}</div>
     <h2>${sideBadge}${escapeHtml(displayExercise.name)}</h2>
     ${(displayExercise.notes || displayExercise.cue) ? `<p class="runner-cue">💡 ${escapeHtml(displayExercise.notes || displayExercise.cue)}</p>` : ''}
     ${videoHtml}
@@ -5994,7 +6034,8 @@ function autoCompleteSet() {
   const left = split ? (runner.leftDone ?? target) : null;
   const right = split ? (runner.rightDone ?? target) : null;
   const actual = split ? null : (exercise.type === 'time' ? Math.max(0, runner.elapsedSec || 0) : runner.completedRepsInSet || target);
-  const weight = split ? 0 : (exercise.defaultTarget?.weight ?? 0);
+  // v2.03（需求311/313）：记录本次课程项设定的重量（kg，0=自重），左右侧动作同样记录
+  const weight = normalizeWeight(item.weight);
 
   recordSet(exercise, {
     reps: exercise.type === 'time' || split ? null : actual,
@@ -6035,7 +6076,7 @@ function giveUpSet() {
     leftReps: left,
     rightReps: right,
     durationSeconds: exercise.type === 'time' ? doneValue : null,
-    weightKg: split ? 0 : (exercise.defaultTarget?.weight ?? 0),
+    weightKg: normalizeWeight(item.weight), // v2.03（需求311）：本动作设定的重量
     gaveUp: true
   });
   runner.leftDone = null;
@@ -6052,7 +6093,8 @@ function completeSet() {
   const actual = isSide ? null : clampInt($('actualValue')?.value, 0, 9999, 0);
   const left = isSide ? clampInt($('actualLeft')?.value, 0, 9999, 0) : null;
   const right = isSide ? clampInt($('actualRight')?.value, 0, 9999, 0) : null;
-  const weight = isSide ? 0 : Math.max(0, Number($('actualWeight')?.value) || 0);
+  // v2.03（需求311）：左右侧无重量输入框，沿用课程项重量；其余取输入框（默认已带课程项重量）
+  const weight = isSide ? normalizeWeight(item.weight) : normalizeWeight($('actualWeight')?.value);
 
   if (isSide ? (left <= 0 && right <= 0) : (actual <= 0)) {
     showToast('请输入本组实际完成数据');
@@ -6414,7 +6456,7 @@ async function showSessionDetail(id) {
     const c = s.checkin || {};
     const body = s.checkinType === 'run'
       ? `时间：${fmtPlainNum(c.minutes ?? Math.round((s.durationSeconds || 0) / 60))} 分钟<br>距离：${fmtPlainNum(c.distanceKm)} 公里<br>平均心率：${fmtPlainNum(c.heartRate)} 次/分<br>身高：${fmtBodyNum(c.height)} cm<br>体重：${fmtBodyNum(c.weight)} kg`
-      : `运动名称：${escapeHtml(c.name || s.planName || '')}<br>组数：${fmtPlainNum(c.sets)}<br>每组次数：${fmtPlainNum(c.reps)}<br>时长：${fmtPlainNum(c.minutes ?? Math.round((s.durationSeconds || 0) / 60))} 分钟<br>重量：${fmtPlainNum(c.weightKg)} kg<br>备注：${escapeHtml(c.note || '无')}`;
+      : `运动名称：${escapeHtml(c.name || s.planName || '')}<br>组数：${fmtPlainNum(c.sets)}<br>每组次数：${fmtPlainNum(c.reps)}<br>时长：${fmtPlainNum(c.minutes ?? Math.round((s.durationSeconds || 0) / 60))} 分钟<br>重量：${escapeHtml(weightLabel(c.weightKg))}<br>备注：${escapeHtml(c.note || '无')}`;
     $('detailContent').innerHTML = `<div class="detail-line"><b>${escapeHtml(dateLabel(s.startedAt))} · 运动打卡</b><br>${body}</div>${checkinImagesHtml(s.images)}`;
     openDialog('detailDialog');
     return;
@@ -6426,7 +6468,8 @@ async function showSessionDetail(id) {
       desc = `视频 ${fmtPlainNum(set.durationSeconds)}秒 · ${fmtPlainNum(set.plannedSets)}组 · ${set.weightMode === 'weighted' ? `负重 ${fmtPlainNum(set.weightKg)}kg` : '自重'}${set.videoNote ? ` · ${escapeHtml(set.videoNote)}` : ''}`;
     } else {
       desc = set.leftReps != null ? `左${set.leftReps}次 / 右${set.rightReps}次` : set.reps != null ? `${set.reps}次` : `${set.durationSeconds}秒`;
-      if (set.weightKg) desc += ` · ${set.weightKg}kg`;
+      // v2.03（需求312）：每组也显示重量，0 显示「自重」
+      desc += ` · ${weightLabel(set.weightKg)}`;
     }
     return `第${set.setNumber}组：${desc}`;
   }).join('<br>')}</div>`).join('');
@@ -6514,6 +6557,8 @@ function setDetailText(set) {
   } else {
     text = `第${set.setNumber}组 ${set.durationSeconds ?? 0}秒`;
   }
+  // v2.03（需求313）：导出分组明细里带上每组重量（0 显示「自重」）
+  if (set.videoNote == null && set.weightMode == null) text += ` · ${weightLabel(set.weightKg)}`;
   // v1.67（问题232）：「做不动了」跳过休息的组，在运动记录里明确标出来
   return set.gaveUp ? `${text}（做不动了）` : text;
 }
@@ -6580,7 +6625,7 @@ function buildTrainingCsvRows(sessions, body = null, moods = []) {
       rows.push([
         date, planName, kind, e.name, sets.length,
         sum('reps') || '', sum('leftReps') || '', sum('rightReps') || '',
-        sum('durationSeconds') || '', weights.join(' / ') || '',
+        sum('durationSeconds') || '', weights.join(' / ') || (sets.length ? '自重' : ''),
         sets.map(setDetailText).join('；'), notes.join('；'),
         currentHeight, currentWeight, ''
       ]);
@@ -7118,6 +7163,13 @@ function bindEvents() {
   $('downloadWeeklyTemplateBtn').addEventListener('click', downloadWeeklyTemplate);
   $('weeklyLandscapeBtn').addEventListener('click', toggleWeeklyLandscape);
   $('weeklySavePngBtn').addEventListener('click', saveWeeklyPng);
+  // v2.03（需求310）：预览弹窗里的备用「直接下载」
+  if ($('weeklyPngDownloadBtn')) $('weeklyPngDownloadBtn').addEventListener('click', () => {
+    const cur = weeklyPngPreviewState;
+    if (!cur) return;
+    downloadFile(cur.filename, cur.blob, 'image/png');
+    showToast('已触发下载：' + cur.filename + '（若未保存，请改用长按图片保存）');
+  });
   $('importWeeklyBtn').addEventListener('click', () => {
     $('weeklyImportText').value = '';
     $('weeklyImportFileDialog').value = '';
@@ -7262,12 +7314,14 @@ function bindEvents() {
           exerciseId: id,
           sets: 1,
           target: 1,
-          restSeconds: 30
+          restSeconds: 30,
+          weight: 0
         } : {
           exerciseId: id,
           sets: ex?.defaultTarget?.sets ?? 3,
           target: ex?.defaultTarget?.target ?? 12,
-          restSeconds: ex?.defaultTarget?.restSeconds ?? 45
+          restSeconds: ex?.defaultTarget?.restSeconds ?? 45,
+          weight: 0
         });
       }
     } else {

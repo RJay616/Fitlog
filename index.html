@@ -15,7 +15,7 @@
     <div class="brand"><div class="brand-mark">F</div><div><strong>FitLog</strong><small>我的私人运动教练</small></div></div>
     <div class="topbar-actions">
       <button id="helpBtn" class="help-btn" type="button" title="使用说明" aria-label="使用说明">?</button>
-      <span class="version-badge" id="appVersion">v2.01</span>
+      <span class="version-badge" id="appVersion">v2.03</span>
       <button id="installBtn" class="install-btn hidden" type="button">安装</button>
     </div>
   </header>
@@ -203,7 +203,7 @@
       </div>
       <div class="info-card">
         <b>版本信息</b>
-        <p>FitLog <span id="appVersionData">v2.01</span> · PWA · IndexedDB 本地存储</p>
+        <p>FitLog <span id="appVersionData">v2.03</span> · PWA · IndexedDB 本地存储</p>
         <p id="storageStatus">正在检查本地数据库……</p>
         <!-- v1.61：手动检查更新；有新版本下拉或点此即可刷新加载 -->
         <div class="cache-actions"><button id="btnCheckUpdate" class="small-btn">检查更新</button></div>
@@ -348,6 +348,20 @@
       <button type="button" class="icon-btn" data-close="imagePreviewDialog">×</button>
     </div>
     <img id="imagePreviewImg" alt="运动截图" class="image-preview-img">
+  </dialog>
+
+  <!-- v2.03（需求310）：课表图片预览：长按图片保存到相册，另留「直接下载」作备用 -->
+  <dialog id="weeklyPngDialog" class="app-dialog weekly-png-dialog">
+    <div class="dialog-head">
+      <h2>课表图片预览</h2>
+      <button type="button" class="icon-btn" data-close="weeklyPngDialog">×</button>
+    </div>
+    <p class="weekly-png-hint" id="weeklyPngHint">长按下方图片保存到相册；若长按没有弹出保存菜单，可点下方「直接下载」。</p>
+    <img id="weeklyPngPreviewImg" class="weekly-png-img" alt="课表图片预览">
+    <div class="dialog-actions">
+      <button type="button" class="secondary-btn" data-close="weeklyPngDialog">关闭</button>
+      <button type="button" class="primary-btn" id="weeklyPngDownloadBtn">直接下载</button>
+    </div>
   </dialog>
 
   <!-- 心情 / 训练状态记录 -->
@@ -508,7 +522,7 @@
       <button type="button" class="icon-btn" data-close="singleTrainDialog">×</button>
     </div>
     <p class="single-train-hint" id="singleTrainHint">只训练这一个动作，设置好后即可开始。</p>
-    <div class="form-row-3">
+    <div class="form-row-2">
       <label>组数
         <span class="stepper"><button type="button" data-step-btn="-1" title="减少一组">−</button><input id="singleSets" type="number" min="1" max="99" value="1" inputmode="numeric"><button type="button" data-step-btn="1" title="增加一组">＋</button></span>
       </label>
@@ -517,6 +531,9 @@
       </label>
       <label>组间休息（秒）
         <span class="stepper"><button type="button" data-step-btn="-5" title="减少5秒">−</button><input id="singleRest" type="number" min="0" max="600" value="40" inputmode="numeric"><button type="button" data-step-btn="5" title="增加5秒">＋</button></span>
+      </label>
+      <label>重量（kg，0=自重）
+        <span class="stepper"><button type="button" data-step-btn="-0.5" title="减少0.5kg">−</button><input id="singleWeight" type="number" min="0" max="999" step="0.5" value="0" inputmode="decimal"><button type="button" data-step-btn="0.5" title="增加0.5kg">＋</button></span>
       </label>
     </div>
     <div class="single-estimate-box" id="singleEstimateBox">预计用时：约 <b id="singleEstimate">0</b> 分钟</div>

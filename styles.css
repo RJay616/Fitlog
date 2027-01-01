@@ -239,7 +239,8 @@ main{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;-webkit-overfl
 .selected-plan-head b{font-size:12px;color:var(--navy)}
 .selected-plan-ops{display:flex;gap:4px}
 .mini-op-btn{border:1px solid var(--line);background:#fff;border-radius:7px;padding:3px 7px;font-size:11px;color:#475569}
-.selected-plan-inputs{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+/* v2.03（需求311）：4 个参数（组数/次数/休息/重量）改为 2×2，避免列太窄 */
+.selected-plan-inputs{display:grid;grid-template-columns:repeat(2,1fr);gap:6px}
 .selected-plan-inputs label{font-size:10px;color:var(--muted);gap:3px}
 .selected-plan-inputs input{padding:6px 8px;font-size:12px}
 
@@ -308,6 +309,8 @@ main{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;-webkit-overfl
 .runner-progress div{height:4px;background:#3475ed;width:0;transition:width .2s}
 .runner-body{padding:8px 18px calc(10px + env(safe-area-inset-bottom));text-align:center;flex:1 1 auto;min-height:0;display:flex;flex-direction:column;align-items:center;justify-content:safe center;overflow:hidden}
 .runner-kicker{font-size:22px;color:var(--muted);letter-spacing:1px;font-weight:750}
+/* v2.03（需求314）：训练中当前动作的重量小标签（避免撑大 kicker 行） */
+.runner-weight-tag{display:inline-block;vertical-align:middle;font-size:13px;font-weight:800;letter-spacing:0;color:#1257a0;background:#e3f0ff;border-radius:7px;padding:2px 7px;white-space:nowrap}
 .runner-body h2{font-size:24px;margin:3px 0;display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap}
 .runner-cue{font-size:22px;line-height:1.5;color:#334155;background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px 16px;max-width:560px;margin:4px auto 2px;font-weight:700;min-height:0;max-height:28dvh;overflow:auto;flex:0 1 auto;display:flex;align-items:center;justify-content:center}
 .side-badge{font-size:13px;color:#fff;background:#0f766e;border-radius:999px;padding:3px 12px;font-weight:800;letter-spacing:1px}
@@ -518,6 +521,10 @@ main{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;-webkit-overfl
 .session-photos{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
 .session-photo-thumb{width:64px;height:64px;object-fit:cover;border-radius:8px;border:1px solid var(--line);cursor:pointer}
 .image-preview-img{display:block;max-width:100%;max-height:70vh;margin:0 auto;border-radius:10px}
+/* v2.03（需求310）：课表图片预览弹窗——图片放开长按保存（不受自动下载限流） */
+.weekly-png-dialog{width:min(96vw,560px);max-height:92dvh}
+.weekly-png-hint{margin:4px 0 8px;font-size:12px;line-height:1.55;color:#5b6b7f}
+.weekly-png-img{display:block;width:100%;height:auto;max-height:62dvh;object-fit:contain;margin:0 auto 12px;border-radius:10px;border:1px solid var(--line);background:#fff;-webkit-touch-callout:default;-webkit-user-select:auto;user-select:auto;touch-action:manipulation}
 
 @media(orientation:landscape) and (max-height:620px){
   .weekly-table{min-width:760px;font-size:10px}
