@@ -523,6 +523,15 @@ main{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;-webkit-overfl
 .image-preview-img{display:block;max-width:100%;max-height:70vh;margin:0 auto;border-radius:10px}
 /* v2.03（需求310）：课表图片预览弹窗——图片放开长按保存（不受自动下载限流） */
 .weekly-png-dialog{width:min(96vw,560px);max-height:92dvh}
+/* v2.04（需求315）：JSON 备份导出确认弹窗 */
+.backup-export-dialog{width:min(92vw,460px)}
+.backup-export-hint{margin:4px 0 10px;font-size:13px;line-height:1.6;color:#5b6b7f}
+.backup-export-meta{display:grid;gap:4px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:#f7fafd;font-size:13px;color:#2c4a6b;word-break:break-all}
+.backup-export-meta b{font-size:13px;font-weight:700;color:var(--ink)}
+.backup-export-meta span{color:#65788e;font-size:12px}
+.backup-export-actions{flex-wrap:wrap}
+.backup-export-actions .secondary-btn,.backup-export-actions .primary-btn{flex:1 1 auto;white-space:nowrap}
+.backup-copy-btn{display:block;margin:10px auto 0;padding:4px 6px;text-decoration:underline}
 .weekly-png-hint{margin:4px 0 8px;font-size:12px;line-height:1.55;color:#5b6b7f}
 .weekly-png-img{display:block;width:100%;height:auto;max-height:62dvh;object-fit:contain;margin:0 auto 12px;border-radius:10px;border:1px solid var(--line);background:#fff;-webkit-touch-callout:default;-webkit-user-select:auto;user-select:auto;touch-action:manipulation}
 

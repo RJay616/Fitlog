@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '2.03';
+const APP_VERSION = '2.04';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -6489,28 +6489,86 @@ function downloadFile(filename, content, mime) {
   setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 10000);
 }
 
-async function exportJson() {
-  const exercises = (await getAll('exercises')).map(e => {
-    const copy = { ...e };
-    delete copy.videoBlob; // 跳过本地大视频 Blob，保证备份体积小且稳定
-    return copy;
-  });
-  const backup = {
-    app: 'FitLog',
-    version: 4,
-    exportedAt: nowIso(),
-    categories: await getCategories(),
-    exercises,
-    plans: await getAll('plans'),
-    sessions: await getAll('sessions'),
-    bodyStats: await getAll('bodyStats'),
-    moodNotes: await getAll('moodNotes'),
-    weeklySchedule: await getWeeklySchedule(),
-    shortcuts: await getShortcuts()
-  };
-  downloadFile(`fitlog-backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(backup, null, 2), 'application/json');
+// v2.04（需求315）：完整备份文件名按本地日期+时分，同一分钟重复导出自动加序号；
+// 不再用 UTC 日期（东八区早上 8 点前会写成昨天），也不会同一天重名互相顶掉。
+function nextBackupFilename(now = new Date()) {
+  const stamp = `${isoDateLocal(now)}_${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;
+  try {
+    const prev = JSON.parse(sessionStorage.getItem('fitlogBackupSeq') || 'null');
+    const seq = prev && prev.stamp === stamp ? (Number(prev.n) || 0) + 1 : 1;
+    sessionStorage.setItem('fitlogBackupSeq', JSON.stringify({ stamp, n: seq }));
+    return seq === 1 ? `fitlog-backup-${stamp}.json` : `fitlog-backup-${stamp}_${seq}.json`;
+  } catch (_) {
+    return `fitlog-backup-${stamp}_${Date.now() % 100000}.json`;
+  }
+}
+
+// v2.04（需求315）：备份生成后先在应用内弹窗确认，再由用户点按钮时的同步手势里触发分享 / 下载。
+// 原实现是在 await 读取 IndexedDB 之后直接 a.click()，手势已过期，Android 浏览器 / PWA 会静默拦截下载，
+// 页面却照样提示「已导出到下载文件夹」。
+let backupExportState = null;
+
+function markBackupDone() {
   try { localStorage.setItem(LAST_BACKUP_KEY, String(Date.now())); } catch (_) {}
-  showToast('JSON备份已导出到下载文件夹');
+}
+
+async function exportJson() {
+  try {
+    const exercises = (await getAll('exercises')).map(e => {
+      const copy = { ...e };
+      delete copy.videoBlob; // 跳过本地大视频 Blob，保证备份体积小且稳定
+      return copy;
+    });
+    const backup = {
+      app: 'FitLog',
+      version: 4,
+      exportedAt: nowIso(),
+      categories: await getCategories(),
+      exercises,
+      plans: await getAll('plans'),
+      sessions: await getAll('sessions'),
+      bodyStats: await getAll('bodyStats'),
+      moodNotes: await getAll('moodNotes'),
+      weeklySchedule: await getWeeklySchedule(),
+      shortcuts: await getShortcuts()
+    };
+    const text = JSON.stringify(backup, null, 2);
+    const blob = new Blob([text], { type: 'application/json' });
+    const filename = nextBackupFilename();
+    backupExportState = { filename, text, blob };
+    const sizeKB = Math.max(1, Math.round(blob.size / 1024));
+    const meta = $('backupExportMeta');
+    if (meta) {
+      meta.innerHTML = `<b>${escapeHtml(filename)}</b><span>${backup.exercises.length} 个动作 · ${backup.plans.length} 门课程 · ${backup.sessions.length} 条训练记录 · 约 ${sizeKB} KB</span>`;
+    }
+    openDialog('backupExportDialog');
+  } catch (e) {
+    showToast('备份生成失败：' + (e?.message || '请重试'));
+  }
+}
+
+// 走系统分享面板把 .json 文件递出去（可「保存到文件」、存云盘或发到聊天工具）。
+// 必须在点击事件里同步调用 navigator.share，中间不能有 await，否则同样会失去手势。
+function shareBackupFile(cur) {
+  if (!cur) return false;
+  let file = null;
+  try {
+    // Android Web Share 对 application/json 兼容性差，与 CSV 一样按 text/plain 构造 File，文件名仍保持 .json
+    file = typeof File === 'function' ? new File([cur.blob], cur.filename, { type: 'text/plain' }) : null;
+  } catch (_) { file = null; }
+  let canFiles = false;
+  if (file && navigator.share && typeof navigator.canShare === 'function') {
+    try { canFiles = navigator.canShare({ files: [file] }); } catch (_) { canFiles = false; }
+  }
+  if (!canFiles) return false;
+  const p = navigator.share({ files: [file], title: 'FitLog 完整备份' });
+  markBackupDone();
+  p.then(() => showToast('已调起系统分享，选择「保存到文件」即可存下备份'))
+    .catch(err => {
+      if (err && err.name === 'AbortError') { showToast('已取消分享'); return; }
+      showToast('系统分享未成功，请点下方「直接下载」');
+    });
+  return true;
 }
 
 // 备份提醒：用过 N 天且未备份才提示（备份文件保存在浏览器下载文件夹）
@@ -7399,6 +7457,27 @@ function bindEvents() {
   });
 
   $('exportJsonBtn').addEventListener('click', exportJson);
+  // v2.04（需求315）：备份弹窗里的三个出口——系统分享（存到文件）、直接下载、复制备份内容兜底
+  const backupDlBtn = $('backupDirectDownloadBtn');
+  if (backupDlBtn) backupDlBtn.addEventListener('click', () => {
+    const cur = backupExportState;
+    if (!cur) return;
+    downloadFile(cur.filename, cur.blob, 'application/json');
+    markBackupDone();
+    showToast('已发起下载：' + cur.filename + '（若下载文件夹里没有，请改用「分享 / 存到文件」）');
+  });
+  const backupShareBtn = $('backupShareBtn');
+  if (backupShareBtn) backupShareBtn.addEventListener('click', () => {
+    const cur = backupExportState;
+    if (!cur) return;
+    if (!shareBackupFile(cur)) showToast('当前环境不支持文件分享，请点下方「直接下载」');
+  });
+  const backupCopyBtn = $('backupCopyBtn');
+  if (backupCopyBtn) backupCopyBtn.addEventListener('click', () => {
+    const cur = backupExportState;
+    if (!cur) return;
+    copyText(cur.text).then(ok => showToast(ok ? '备份内容已复制，可粘贴到备忘录等位置保存' : '复制失败，请改用「分享 / 存到文件」或「直接下载」'));
+  });
   // 备份提醒弹窗
   const backupLaterBtn = $('backupRemindLater');
   if (backupLaterBtn) backupLaterBtn.addEventListener('click', () => closeDialog('backupReminderDialog'));
