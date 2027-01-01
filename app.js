@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '2.06';
+const APP_VERSION = '2.07';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -4449,6 +4449,25 @@ function nextWeeklyPngFilename(now = new Date()) {
 // 改为生成后先在应用内弹窗预览，用户长按图片保存到相册。
 // v2.06（需求316 修正）：形似「直接下载」的按钮在本机存不下来且系统命名丢失（下载.png），已取消，
 // 弹窗只保留「长按图片保存」与「分享图片」。
+// v2.07（需求316 续）：预览图的 src 不再用 data: 地址（没有文件名，系统长按下载只会存成「下载.png」），
+// 改由 Service Worker 提供带文件名的同源网址 `./__dl__/<文件名>`；SW 未就绪时退回 data: 地址保证预览可用。
+function weeklyPngNamedUrl(filename) {
+  try { return new URL(`./__dl__/${encodeURIComponent(filename)}`, location.href).href; } catch (_) { return ''; }
+}
+function publishWeeklyPngToSw(url, filename, blob) {
+  return new Promise(resolve => {
+    const sw = navigator.serviceWorker;
+    if (!url || !sw || !sw.controller || typeof MessageChannel !== 'function') { resolve(false); return; }
+    let settled = false;
+    const finish = ok => { if (settled) return; settled = true; clearTimeout(timer); resolve(Boolean(ok)); };
+    const timer = setTimeout(() => finish(false), 900);
+    try {
+      const channel = new MessageChannel();
+      channel.port1.onmessage = ev => finish(ev.data && ev.data.ok);
+      sw.controller.postMessage({ type: 'weekly-png', url, filename, blob }, [channel.port2]);
+    } catch (_) { finish(false); }
+  });
+}
 let weeklyPngPreviewState = null;
 async function saveWeeklyPng() {
   try {
@@ -4470,11 +4489,14 @@ async function saveWeeklyPng() {
     if (!blob) { showToast('课表图片生成失败，请重试'); return; }
     // v2.05（需求317）：按保存当天日期+时分秒命名，同一秒多次保存自动加序号
     // v2.06：预览状态只保留 blob（供分享图片）与文件名，不再生成下载链接
+    // v2.07：优先用 Service Worker 的带文件名网址（长按下载能拿到 FitLog课表_日期_时分秒.png），失败退回 data: 地址
     const filename = nextWeeklyPngFilename();
-    const dataUrl = canvas.toDataURL('image/png');
-    weeklyPngPreviewState = { blob, filename };
+    const namedUrl = weeklyPngNamedUrl(filename);
+    const swReady = await publishWeeklyPngToSw(namedUrl, filename, blob);
+    const imgSrc = swReady ? namedUrl : canvas.toDataURL('image/png');
+    weeklyPngPreviewState = { blob, filename, src: imgSrc };
     const img = $('weeklyPngPreviewImg');
-    if (img) img.src = dataUrl;
+    if (img) img.src = imgSrc;
     const hint = $('weeklyPngHint');
     if (hint) hint.textContent = '长按下方图片，在弹出菜单中选择「下载图片」即可保存；也可点「分享图片」发送到其他应用。';
     openDialog('weeklyPngDialog');
@@ -6582,6 +6604,8 @@ async function exportJson() {
 // 必须在点击事件里同步调用 navigator.share，中间不能有 await，否则同样会失去手势。
 // v2.05（需求318）：捕获同步抛错；失败提示带上错误名（NotAllowedError / DataError 等）便于定位；
 // 只有分享真正成功才记为「已备份」（原来一调用就记，失败也会误记）。
+// v2.07（需求318 续）：按钮改名「分享」；文件分享只传 files，不再带 title（部分安卓实现 files+title 会被拒）；
+// 文件分享被拒时再自动试一次纯文本分享（备份内容本身就是 JSON 文本），都不行才提示用「下载」或复制。
 function shareBackupFile(cur) {
   if (!cur) return false;
   let file = null;
@@ -6594,19 +6618,34 @@ function shareBackupFile(cur) {
     try { canFiles = navigator.canShare({ files: [file] }); } catch (_) { canFiles = false; }
   }
   if (!canFiles) return false;
+  const failToast = errName => showToast('系统分享未成功' + (errName ? '（' + errName + '）' : '') + '，请点「下载」或「复制备份内容」');
+  const fallbackTextShare = errName => {
+    try {
+      const pText = navigator.share({ text: cur.text || '' });
+      pText.then(() => {
+        markBackupDone();
+        showToast('文件分享被拒，已改用文本方式调起系统分享');
+      }).catch(err2 => {
+        if (err2 && err2.name === 'AbortError') { showToast('已取消分享'); return; }
+        failToast(err2 && err2.name ? err2.name : errName);
+      });
+    } catch (err2) {
+      failToast(errName || (err2 && err2.name));
+    }
+  };
   let p;
   try {
-    p = navigator.share({ files: [file], title: 'FitLog 完整备份' });
+    p = navigator.share({ files: [file] });
   } catch (err) {
-    showToast('系统分享未成功' + (err && err.name ? '（' + err.name + '）' : '') + '，请点下方「直接下载」');
+    fallbackTextShare(err && err.name);
     return true;
   }
   p.then(() => {
     markBackupDone();
-    showToast('已调起系统分享，选择「保存到文件」即可存下备份');
+    showToast('已调起系统分享');
   }).catch(err => {
     if (err && err.name === 'AbortError') { showToast('已取消分享'); return; }
-    showToast('系统分享未成功' + (err && err.name ? '（' + err.name + '）' : '') + '，请点下方「直接下载」');
+    fallbackTextShare(err && err.name);
   });
   return true;
 }
@@ -7494,26 +7533,26 @@ function bindEvents() {
   });
 
   $('exportJsonBtn').addEventListener('click', exportJson);
-  // v2.04（需求315）：备份弹窗里的三个出口——系统分享（存到文件）、直接下载、复制备份内容兜底
+  // v2.04（需求315）：备份弹窗里的三个出口——下载、分享、复制备份内容兜底（v2.07：按钮改名「下载 / 分享 / 关闭」并排一行）
   const backupDlBtn = $('backupDirectDownloadBtn');
   if (backupDlBtn) backupDlBtn.addEventListener('click', () => {
     const cur = backupExportState;
     if (!cur) return;
     downloadFile(cur.filename, cur.blob, 'application/json');
     markBackupDone();
-    showToast('已发起下载：' + cur.filename + '（若下载文件夹里没有，请改用「分享 / 存到文件」）');
+    showToast('已发起下载：' + cur.filename + '（若下载文件夹里没有，请改用「分享」或「复制备份内容」）');
   });
   const backupShareBtn = $('backupShareBtn');
   if (backupShareBtn) backupShareBtn.addEventListener('click', () => {
     const cur = backupExportState;
     if (!cur) return;
-    if (!shareBackupFile(cur)) showToast('当前环境不支持文件分享，请点下方「直接下载」');
+    if (!shareBackupFile(cur)) showToast('当前环境不支持文件分享，请点「下载」或「复制备份内容」');
   });
   const backupCopyBtn = $('backupCopyBtn');
   if (backupCopyBtn) backupCopyBtn.addEventListener('click', () => {
     const cur = backupExportState;
     if (!cur) return;
-    copyText(cur.text).then(ok => showToast(ok ? '备份内容已复制，可粘贴到备忘录等位置保存' : '复制失败，请改用「分享 / 存到文件」或「直接下载」'));
+    copyText(cur.text).then(ok => showToast(ok ? '备份内容已复制，可粘贴到备忘录等位置保存' : '复制失败，请改用「下载」或「分享」'));
   });
   // 备份提醒弹窗
   const backupLaterBtn = $('backupRemindLater');

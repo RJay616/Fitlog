@@ -529,8 +529,8 @@ main{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;-webkit-overfl
 .backup-export-meta{display:grid;gap:4px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:#f7fafd;font-size:13px;color:#2c4a6b;word-break:break-all}
 .backup-export-meta b{font-size:13px;font-weight:700;color:var(--ink)}
 .backup-export-meta span{color:#65788e;font-size:12px}
-.backup-export-actions{flex-wrap:wrap}
-.backup-export-actions .secondary-btn,.backup-export-actions .primary-btn{flex:1 1 auto;white-space:nowrap}
+.backup-export-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;align-items:stretch}
+.backup-export-actions .secondary-btn,.backup-export-actions .primary-btn{min-width:0;white-space:nowrap;padding-left:8px;padding-right:8px}
 .backup-copy-btn{display:block;margin:10px auto 0;padding:4px 6px;text-decoration:underline}
 .weekly-png-hint{margin:4px 0 8px;font-size:12px;line-height:1.55;color:#5b6b7f}
 .weekly-png-img{display:block;width:100%;height:auto;max-height:62dvh;object-fit:contain;margin:0 auto 12px;border-radius:10px;border:1px solid var(--line);background:#fff;-webkit-touch-callout:default;-webkit-user-select:auto;user-select:auto;touch-action:manipulation}

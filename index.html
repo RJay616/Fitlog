@@ -15,7 +15,7 @@
     <div class="brand"><div class="brand-mark">F</div><div><strong>FitLog</strong><small>我的私人运动教练</small></div></div>
     <div class="topbar-actions">
       <button id="helpBtn" class="help-btn" type="button" title="使用说明" aria-label="使用说明">?</button>
-      <span class="version-badge" id="appVersion">v2.06</span>
+      <span class="version-badge" id="appVersion">v2.07</span>
       <button id="installBtn" class="install-btn hidden" type="button">安装</button>
     </div>
   </header>
@@ -203,7 +203,7 @@
       </div>
       <div class="info-card">
         <b>版本信息</b>
-        <p>FitLog <span id="appVersionData">v2.06</span> · PWA · IndexedDB 本地存储</p>
+        <p>FitLog <span id="appVersionData">v2.07</span> · PWA · IndexedDB 本地存储</p>
         <p id="storageStatus">正在检查本地数据库……</p>
         <!-- v1.61：手动检查更新；有新版本下拉或点此即可刷新加载 -->
         <div class="cache-actions"><button id="btnCheckUpdate" class="small-btn">检查更新</button></div>
@@ -364,18 +364,18 @@
     </div>
   </dialog>
 
-  <!-- v2.04（需求315）：JSON 完整备份生成后先弹窗确认，再在点击手势内分享 / 下载，避免被浏览器拦截 -->
+  <!-- v2.04（需求315）：JSON 完整备份生成后先弹窗确认，再在点击手势内下载 / 分享；v2.07：三个按钮并排「下载 分享 关闭」 -->
   <dialog id="backupExportDialog" class="app-dialog backup-export-dialog">
     <div class="dialog-head">
       <h2>备份文件已生成</h2>
       <button type="button" class="icon-btn" data-close="backupExportDialog">×</button>
     </div>
-    <p class="backup-export-hint">点「直接下载」把备份存到下载文件夹；也可点「分享 / 存到文件」调起系统分享；都不行时点最下方「复制备份内容」。</p>
+    <p class="backup-export-hint">点「下载」把备份存到下载文件夹；也可点「分享」调起系统分享；都不行时点最下方「复制备份内容」。</p>
     <div class="backup-export-meta" id="backupExportMeta"></div>
     <div class="dialog-actions backup-export-actions">
+      <button type="button" class="primary-btn" id="backupDirectDownloadBtn">下载</button>
+      <button type="button" class="secondary-btn" id="backupShareBtn">分享</button>
       <button type="button" class="secondary-btn" data-close="backupExportDialog">关闭</button>
-      <button type="button" class="secondary-btn" id="backupShareBtn">分享 / 存到文件</button>
-      <button type="button" class="primary-btn" id="backupDirectDownloadBtn">直接下载</button>
     </div>
     <button type="button" class="text-btn backup-copy-btn" id="backupCopyBtn">分享和下载都不行？复制备份内容</button>
   </dialog>
