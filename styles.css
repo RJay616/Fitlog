@@ -534,6 +534,11 @@ main{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;-webkit-overfl
 .backup-copy-btn{display:block;margin:10px auto 0;padding:4px 6px;text-decoration:underline}
 .weekly-png-hint{margin:4px 0 8px;font-size:12px;line-height:1.55;color:#5b6b7f}
 .weekly-png-img{display:block;width:100%;height:auto;max-height:62dvh;object-fit:contain;margin:0 auto 12px;border-radius:10px;border:1px solid var(--line);background:#fff;-webkit-touch-callout:default;-webkit-user-select:auto;user-select:auto;touch-action:manipulation}
+/* v2.05（需求316）：课表预览弹窗三按钮（关闭 / 直接下载真链接 / 分享保存图片） */
+.weekly-png-actions{flex-wrap:wrap}
+.weekly-png-actions .primary-btn,.weekly-png-actions .secondary-btn{flex:1 1 auto;white-space:nowrap}
+#weeklyPngDownloadLink{display:inline-flex;align-items:center;justify-content:center;text-decoration:none;cursor:pointer;font:inherit}
+#weeklyPngDownloadLink:not([href]){opacity:.5;pointer-events:none}
 
 @media(orientation:landscape) and (max-height:620px){
   .weekly-table{min-width:760px;font-size:10px}

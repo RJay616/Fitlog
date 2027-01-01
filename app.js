@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '2.04';
+const APP_VERSION = '2.05';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -4433,8 +4433,9 @@ function buildWeeklyPngCanvas(data) {
 }
 // v1.100（需求304）：文件名按「保存当天日期 + 时分」，同一分钟内再次保存自动追加 _2/_3，
 // 避免 Android 下载管理器因同名文件拒绝后续保存；序号存 sessionStorage，刷新页面也不撞名。
+// v2.05（需求317）：时间精确到秒（HHmmss），同一分钟想保存不同周的课表也不会重名；同一秒内再次保存仍自动追加 _2/_3。
 function nextWeeklyPngFilename(now = new Date()) {
-  const stamp = `${isoDateLocal(now)}_${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;
+  const stamp = `${isoDateLocal(now)}_${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`;
   try {
     const prev = JSON.parse(sessionStorage.getItem('fitlogWeeklyPngSeq') || 'null');
     const seq = prev && prev.stamp === stamp ? (Number(prev.n) || 0) + 1 : 1;
@@ -4465,18 +4466,58 @@ async function saveWeeklyPng() {
       }
     });
     if (!blob) { showToast('课表图片生成失败，请重试'); return; }
-    // v1.100（需求304）：按保存当天日期+时分命名，同分钟多次保存自动加序号
+    // v2.05（需求317）：按保存当天日期+时分秒命名，同一秒多次保存自动加序号
     const filename = nextWeeklyPngFilename();
     const dataUrl = canvas.toDataURL('image/png');
-    weeklyPngPreviewState = { blob, filename };
+    // v2.05（需求316）：预览状态里同时保存一个 blob 链接，供「直接下载」的真实 <a download> 使用
+    if (weeklyPngPreviewState && weeklyPngPreviewState.blobUrl) {
+      try { URL.revokeObjectURL(weeklyPngPreviewState.blobUrl); } catch (_) {}
+    }
+    let blobUrl = '';
+    try { blobUrl = URL.createObjectURL(blob); } catch (_) { blobUrl = ''; }
+    weeklyPngPreviewState = { blob, blobUrl, filename };
     const img = $('weeklyPngPreviewImg');
     if (img) img.src = dataUrl;
+    // v2.05（需求316）：「直接下载」不再由 JS 新建 <a> 再 click()，改成真正的 <a download> 链接，
+    // 用户点到的就是原生链接下载，避免脚本模拟点击在部分 Android 浏览器 / PWA 里被丢弃。
+    const dlLink = $('weeklyPngDownloadLink');
+    if (dlLink) {
+      if (blobUrl) dlLink.href = blobUrl; else dlLink.removeAttribute('href');
+      dlLink.setAttribute('download', filename);
+    }
     const hint = $('weeklyPngHint');
-    if (hint) hint.textContent = `长按下方图片保存到相册（${filename}）；若长按没有弹出保存菜单，可点下方「直接下载」。`;
+    if (hint) hint.textContent = `长按下方图片保存到相册（${filename}）；也可点「分享 / 保存图片」或「直接下载」。`;
     openDialog('weeklyPngDialog');
   } catch (e) {
     showToast('保存图片失败：' + (e?.message || '请重试'));
   }
+}
+
+// v2.05（需求316）：点「分享 / 保存图片」时调起系统分享（图片文件），可存到相册 / 文件。
+// 必须在点击事件的同步调用栈里触发，中间不能有 await。
+function shareWeeklyPngFile() {
+  const cur = weeklyPngPreviewState;
+  if (!cur || !cur.blob) return false;
+  let file = null;
+  try {
+    file = typeof File === 'function' ? new File([cur.blob], cur.filename, { type: 'image/png' }) : null;
+  } catch (_) { file = null; }
+  let canFiles = false;
+  if (file && navigator.share && typeof navigator.canShare === 'function') {
+    try { canFiles = navigator.canShare({ files: [file] }); } catch (_) { canFiles = false; }
+  }
+  if (!canFiles) return false;
+  try {
+    const p = navigator.share({ files: [file], title: 'FitLog 课表' });
+    p.then(() => showToast('已调起系统分享，选择「保存到相册」或「保存到文件」'))
+      .catch(err => {
+        if (err && err.name === 'AbortError') { showToast('已取消分享'); return; }
+        showToast('系统分享未成功' + (err && err.name ? '（' + err.name + '）' : '') + '，请长按图片保存到相册');
+      });
+  } catch (_) {
+    return false;
+  }
+  return true;
 }
 
 let weeklyEditingCell = null;
@@ -6549,6 +6590,8 @@ async function exportJson() {
 
 // 走系统分享面板把 .json 文件递出去（可「保存到文件」、存云盘或发到聊天工具）。
 // 必须在点击事件里同步调用 navigator.share，中间不能有 await，否则同样会失去手势。
+// v2.05（需求318）：捕获同步抛错；失败提示带上错误名（NotAllowedError / DataError 等）便于定位；
+// 只有分享真正成功才记为「已备份」（原来一调用就记，失败也会误记）。
 function shareBackupFile(cur) {
   if (!cur) return false;
   let file = null;
@@ -6561,13 +6604,20 @@ function shareBackupFile(cur) {
     try { canFiles = navigator.canShare({ files: [file] }); } catch (_) { canFiles = false; }
   }
   if (!canFiles) return false;
-  const p = navigator.share({ files: [file], title: 'FitLog 完整备份' });
-  markBackupDone();
-  p.then(() => showToast('已调起系统分享，选择「保存到文件」即可存下备份'))
-    .catch(err => {
-      if (err && err.name === 'AbortError') { showToast('已取消分享'); return; }
-      showToast('系统分享未成功，请点下方「直接下载」');
-    });
+  let p;
+  try {
+    p = navigator.share({ files: [file], title: 'FitLog 完整备份' });
+  } catch (err) {
+    showToast('系统分享未成功' + (err && err.name ? '（' + err.name + '）' : '') + '，请点下方「直接下载」');
+    return true;
+  }
+  p.then(() => {
+    markBackupDone();
+    showToast('已调起系统分享，选择「保存到文件」即可存下备份');
+  }).catch(err => {
+    if (err && err.name === 'AbortError') { showToast('已取消分享'); return; }
+    showToast('系统分享未成功' + (err && err.name ? '（' + err.name + '）' : '') + '，请点下方「直接下载」');
+  });
   return true;
 }
 
@@ -7221,12 +7271,20 @@ function bindEvents() {
   $('downloadWeeklyTemplateBtn').addEventListener('click', downloadWeeklyTemplate);
   $('weeklyLandscapeBtn').addEventListener('click', toggleWeeklyLandscape);
   $('weeklySavePngBtn').addEventListener('click', saveWeeklyPng);
-  // v2.03（需求310）：预览弹窗里的备用「直接下载」
-  if ($('weeklyPngDownloadBtn')) $('weeklyPngDownloadBtn').addEventListener('click', () => {
+  // v2.05（需求316）：预览弹窗里的真实下载链接 + 图片分享
+  if ($('weeklyPngDownloadLink')) $('weeklyPngDownloadLink').addEventListener('click', () => {
     const cur = weeklyPngPreviewState;
-    if (!cur) return;
-    downloadFile(cur.filename, cur.blob, 'image/png');
-    showToast('已触发下载：' + cur.filename + '（若未保存，请改用长按图片保存）');
+    const link = $('weeklyPngDownloadLink');
+    if (!cur || !link || !link.getAttribute('href')) {
+      if (link) link.removeAttribute('href');
+      showToast('请先点「保存为图片」生成课表预览');
+      return;
+    }
+    // 不阻止默认行为：让浏览器按原生 <a download> 直接下载；只给一句去向提示
+    showToast('已发起下载：' + cur.filename + '（若相册没看到，请到「文件管理 → 下载」查看，或长按图片保存）');
+  });
+  if ($('weeklyPngSaveBtn')) $('weeklyPngSaveBtn').addEventListener('click', () => {
+    if (!shareWeeklyPngFile()) showToast('当前环境不支持分享图片，请长按图片保存到相册');
   });
   $('importWeeklyBtn').addEventListener('click', () => {
     $('weeklyImportText').value = '';
