@@ -1,7 +1,7 @@
 'use strict';
 
 // 版本规范：小迭代 1.1、1.2、1.3；大改版 2.1、2.2
-const APP_VERSION = '2.05';
+const APP_VERSION = '2.06';
 const PAGE_STORAGE_KEY = 'fitlog-current-page';
 
 const DB_NAME = 'fitlog-db';
@@ -4446,7 +4446,9 @@ function nextWeeklyPngFilename(now = new Date()) {
   }
 }
 // v2.03（需求310）：连续自动下载会被 Android 浏览器/PWA 拦截（只放出第一张），
-// 改为生成后先在应用内弹窗预览，用户长按图片保存到相册；弹窗保留「直接下载」按钮作备用。
+// 改为生成后先在应用内弹窗预览，用户长按图片保存到相册。
+// v2.06（需求316 修正）：形似「直接下载」的按钮在本机存不下来且系统命名丢失（下载.png），已取消，
+// 弹窗只保留「长按图片保存」与「分享图片」。
 let weeklyPngPreviewState = null;
 async function saveWeeklyPng() {
   try {
@@ -4467,33 +4469,21 @@ async function saveWeeklyPng() {
     });
     if (!blob) { showToast('课表图片生成失败，请重试'); return; }
     // v2.05（需求317）：按保存当天日期+时分秒命名，同一秒多次保存自动加序号
+    // v2.06：预览状态只保留 blob（供分享图片）与文件名，不再生成下载链接
     const filename = nextWeeklyPngFilename();
     const dataUrl = canvas.toDataURL('image/png');
-    // v2.05（需求316）：预览状态里同时保存一个 blob 链接，供「直接下载」的真实 <a download> 使用
-    if (weeklyPngPreviewState && weeklyPngPreviewState.blobUrl) {
-      try { URL.revokeObjectURL(weeklyPngPreviewState.blobUrl); } catch (_) {}
-    }
-    let blobUrl = '';
-    try { blobUrl = URL.createObjectURL(blob); } catch (_) { blobUrl = ''; }
-    weeklyPngPreviewState = { blob, blobUrl, filename };
+    weeklyPngPreviewState = { blob, filename };
     const img = $('weeklyPngPreviewImg');
     if (img) img.src = dataUrl;
-    // v2.05（需求316）：「直接下载」不再由 JS 新建 <a> 再 click()，改成真正的 <a download> 链接，
-    // 用户点到的就是原生链接下载，避免脚本模拟点击在部分 Android 浏览器 / PWA 里被丢弃。
-    const dlLink = $('weeklyPngDownloadLink');
-    if (dlLink) {
-      if (blobUrl) dlLink.href = blobUrl; else dlLink.removeAttribute('href');
-      dlLink.setAttribute('download', filename);
-    }
     const hint = $('weeklyPngHint');
-    if (hint) hint.textContent = `长按下方图片保存到相册（${filename}）；也可点「分享 / 保存图片」或「直接下载」。`;
+    if (hint) hint.textContent = '长按下方图片，在弹出菜单中选择「下载图片」即可保存；也可点「分享图片」发送到其他应用。';
     openDialog('weeklyPngDialog');
   } catch (e) {
     showToast('保存图片失败：' + (e?.message || '请重试'));
   }
 }
 
-// v2.05（需求316）：点「分享 / 保存图片」时调起系统分享（图片文件），可存到相册 / 文件。
+// v2.05（需求316）：点「分享图片」时调起系统分享（图片文件）；v2.06 按钮改名并去掉「保存」字样。
 // 必须在点击事件的同步调用栈里触发，中间不能有 await。
 function shareWeeklyPngFile() {
   const cur = weeklyPngPreviewState;
@@ -4509,7 +4499,7 @@ function shareWeeklyPngFile() {
   if (!canFiles) return false;
   try {
     const p = navigator.share({ files: [file], title: 'FitLog 课表' });
-    p.then(() => showToast('已调起系统分享，选择「保存到相册」或「保存到文件」'))
+    p.then(() => showToast('已调起系统分享，请选择要分享到的应用'))
       .catch(err => {
         if (err && err.name === 'AbortError') { showToast('已取消分享'); return; }
         showToast('系统分享未成功' + (err && err.name ? '（' + err.name + '）' : '') + '，请长按图片保存到相册');
@@ -7271,18 +7261,7 @@ function bindEvents() {
   $('downloadWeeklyTemplateBtn').addEventListener('click', downloadWeeklyTemplate);
   $('weeklyLandscapeBtn').addEventListener('click', toggleWeeklyLandscape);
   $('weeklySavePngBtn').addEventListener('click', saveWeeklyPng);
-  // v2.05（需求316）：预览弹窗里的真实下载链接 + 图片分享
-  if ($('weeklyPngDownloadLink')) $('weeklyPngDownloadLink').addEventListener('click', () => {
-    const cur = weeklyPngPreviewState;
-    const link = $('weeklyPngDownloadLink');
-    if (!cur || !link || !link.getAttribute('href')) {
-      if (link) link.removeAttribute('href');
-      showToast('请先点「保存为图片」生成课表预览');
-      return;
-    }
-    // 不阻止默认行为：让浏览器按原生 <a download> 直接下载；只给一句去向提示
-    showToast('已发起下载：' + cur.filename + '（若相册没看到，请到「文件管理 → 下载」查看，或长按图片保存）');
-  });
+  // v2.05（需求316）：预览弹窗里的图片分享；v2.06：已取消「直接下载」按钮，只保留「分享图片」
   if ($('weeklyPngSaveBtn')) $('weeklyPngSaveBtn').addEventListener('click', () => {
     if (!shareWeeklyPngFile()) showToast('当前环境不支持分享图片，请长按图片保存到相册');
   });
